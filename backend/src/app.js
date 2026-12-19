@@ -1,0 +1,64 @@
+// Creates and configures the Express app.
+// We keep this separate from server.js so the app is easy to test.
+
+import express from "express";
+import cors from "cors";
+import helmet from "helmet";
+import morgan from "morgan";
+import rateLimit from "express-rate-limit";
+
+import { env, isProduction } from "./config/env.js";
+import { notFound, errorHandler } from "./middleware/errorHandler.js";
+
+const app = express();
+
+// ---------- Security and basic middleware ----------
+
+app.use(helmet()); // adds safe HTTP headers
+
+app.use(
+  cors({
+    origin: env.clientUrl, // only our frontend can call this API from a browser
+    credentials: true,
+  })
+);
+
+// NOTE (for later): the Razorpay webhook needs the RAW request body to verify
+// its signature, so that route will be mounted BEFORE this line.
+app.use(express.json({ limit: "1mb" })); // read JSON request bodies
+
+if (!isProduction) {
+  app.use(morgan("dev")); // logs every request in the terminal while developing
+}
+
+// A general limit to protect the API from spam (300 requests per 15 minutes per IP)
+app.use(
+  "/api",
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: "Too many requests. Please try again later." },
+  })
+);
+
+// ---------- Routes ----------
+
+// Simple route to check that the server is running
+app.get("/api/health", (req, res) => {
+  res.json({
+    success: true,
+    message: "ScanDine API is running",
+    time: new Date().toISOString(),
+  });
+});
+
+// (more routes will be added here in the next commits)
+
+// ---------- Error handling (must be LAST) ----------
+
+app.use(notFound);
+app.use(errorHandler);
+
+export default app;
