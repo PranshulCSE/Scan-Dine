@@ -1,4 +1,3 @@
-
 // Express 4 does not catch errors from async functions by itself.
 // This small wrapper sends any error to our error middleware,
 // so we do not need try/catch in every controller.
