@@ -38,6 +38,12 @@ export const errorHandler = (err, req, res, next) => {
     message = `${field} already exists`;
   }
 
+  // Multer: file upload problems (for example, the image is too big)
+  if (err.name === "MulterError") {
+    statusCode = 400;
+    message = err.code === "LIMIT_FILE_SIZE" ? "Image is too large (maximum 3 MB)" : err.message;
+  }
+
   // JWT: token is wrong or expired
   if (err.name === "JsonWebTokenError") {
     statusCode = 401;

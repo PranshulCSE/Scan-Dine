@@ -3,11 +3,12 @@
 
 import { Router } from "express";
 
-import { getMenu, getPublicSettings } from "../controllers/publicController.js";
+import { getMenu, getPublicSettings, getTableByToken } from "../controllers/publicController.js";
 
 const router = Router();
 
 router.get("/menu", getMenu);
 router.get("/settings/public", getPublicSettings);
+router.get("/tables/:qrToken", getTableByToken);
 
 export default router;
