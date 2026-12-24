@@ -9,6 +9,12 @@ import rateLimit from "express-rate-limit";
 
 import { env, isProduction } from "./config/env.js";
 import { notFound, errorHandler } from "./middleware/errorHandler.js";
+import authRoutes from "./routes/authRoutes.js";
+import categoryRoutes from "./routes/categoryRoutes.js";
+import menuItemRoutes from "./routes/menuItemRoutes.js";
+import uploadRoutes from "./routes/uploadRoutes.js";
+import tableRoutes from "./routes/tableRoutes.js";
+import publicRoutes from "./routes/publicRoutes.js";
 
 const app = express();
 
@@ -53,6 +59,16 @@ app.get("/api/health", (req, res) => {
     time: new Date().toISOString(),
   });
 });
+
+// Public (customers)
+app.use("/api", publicRoutes);
+
+// Admin
+app.use("/api/admin/auth", authRoutes);
+app.use("/api/admin/categories", categoryRoutes);
+app.use("/api/admin/menu-items", menuItemRoutes);
+app.use("/api/admin/upload", uploadRoutes);
+app.use("/api/admin/tables", tableRoutes);
 
 // (more routes will be added here in the next commits)
 
