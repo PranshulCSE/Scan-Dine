@@ -16,6 +16,7 @@ import uploadRoutes from "./routes/uploadRoutes.js";
 import tableRoutes from "./routes/tableRoutes.js";
 import publicRoutes from "./routes/publicRoutes.js";
 import sessionRoutes from "./routes/sessionRoutes.js";
+import orderRoutes from "./routes/orderRoutes.js";
 
 const app = express();
 
@@ -64,6 +65,7 @@ app.get("/api/health", (req, res) => {
 // Public (customers)
 app.use("/api", publicRoutes);
 app.use("/api/sessions", sessionRoutes);
+app.use("/api/orders", orderRoutes);
 
 // Admin
 app.use("/api/admin/auth", authRoutes);
