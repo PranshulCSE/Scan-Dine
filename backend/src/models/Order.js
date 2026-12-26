@@ -43,11 +43,20 @@ const orderSchema = new mongoose.Schema(
 
     // Sum of (price x qty) of this order
     orderTotal: { type: Number, default: 0 },
+
+    // Random id sent by the customer's phone for each "Place Order" click.
+    // It protects against duplicate orders from double-taps or network retries.
+    clientRequestId: { type: String, default: null },
   },
   { timestamps: true } // createdAt = when the order was placed
 );
 
 orderSchema.index({ session: 1 });
+// The same request id can be used only once per session (ignored when it is empty)
+orderSchema.index(
+  { session: 1, clientRequestId: 1 },
+  { unique: true, partialFilterExpression: { clientRequestId: { $type: "string" } } }
+);
 orderSchema.index({ status: 1, createdAt: -1 }); // kitchen queue
 
 export const Order = mongoose.model("Order", orderSchema);
