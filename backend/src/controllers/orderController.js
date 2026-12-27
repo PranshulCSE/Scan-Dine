@@ -8,6 +8,9 @@ import { ApiError } from "../utils/ApiError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendResponse } from "../utils/sendResponse.js";
 import { round2 } from "../utils/money.js";
+import { Table } from "../models/Table.js";
+import { emitToAdmins } from "../socket/index.js";
+import { kitchenOrderView } from "./kitchenController.js";
 
 // The order data we send back to the customer (no phone numbers)
 const orderView = (order) => ({
@@ -109,7 +112,15 @@ export const placeOrder = asyncHandler(async (req, res) => {
     throw new ApiError(409, "The bill was just requested, so this order was not placed.");
   }
 
-  // Step 5 (next): notify the kitchen dashboard here with Socket.io ("order:new")
+  // 7. Tell the kitchen dashboard instantly (the dashboard plays a sound on this event).
+  // If the notification fails for any reason, the order is still saved,
+  // so we never fail the customer's request because of it.
+  try {
+    const table = await Table.findById(session.table).select("tableNumber");
+    emitToAdmins("order:new", kitchenOrderView(order, table ? table.tableNumber : null));
+  } catch (error) {
+    console.error("Could not notify kitchen:", error.message);
+  }
 
   sendResponse(res, 201, orderView(order), "Order placed! The kitchen has been notified.");
 });
