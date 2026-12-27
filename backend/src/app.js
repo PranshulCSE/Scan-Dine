@@ -17,6 +17,9 @@ import tableRoutes from "./routes/tableRoutes.js";
 import publicRoutes from "./routes/publicRoutes.js";
 import sessionRoutes from "./routes/sessionRoutes.js";
 import orderRoutes from "./routes/orderRoutes.js";
+import kitchenRoutes from "./routes/kitchenRoutes.js";
+import settingsRoutes from "./routes/settingsRoutes.js";
+import couponRoutes from "./routes/couponRoutes.js";
 
 const app = express();
 
@@ -73,6 +76,9 @@ app.use("/api/admin/categories", categoryRoutes);
 app.use("/api/admin/menu-items", menuItemRoutes);
 app.use("/api/admin/upload", uploadRoutes);
 app.use("/api/admin/tables", tableRoutes);
+app.use("/api/admin/orders", kitchenRoutes);
+app.use("/api/admin/settings", settingsRoutes);
+app.use("/api/admin/coupons", couponRoutes);
 
 // (more routes will be added here in the next commits)
 
