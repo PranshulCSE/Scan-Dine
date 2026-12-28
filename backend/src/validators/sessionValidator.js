@@ -14,6 +14,15 @@ const phoneSchema = z
   })
   .refine((digits) => /^[6-9]\d{9}$/.test(digits), "Enter a valid 10-digit mobile number");
 
+export const applyCouponSchema = z.object({
+  code: z
+    .string({ required_error: "Please enter a coupon code" })
+    .trim()
+    .toUpperCase()
+    .min(1, "Please enter a coupon code")
+    .max(20, "Coupon code is too long"),
+});
+
 export const startSessionSchema = z.object({
   qrToken: z.string({ required_error: "QR token is required" }).trim().min(1, "QR token is required").max(64),
   name: z.string({ required_error: "Please enter your name" }).trim().min(2, "Please enter your name").max(50, "Name is too long"),
