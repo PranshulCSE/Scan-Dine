@@ -21,6 +21,7 @@ const billSnapshotSchema = new mongoose.Schema(
     subtotal: { type: Number, default: 0 },
     discount: { type: Number, default: 0 },
     gstPercent: { type: Number, default: 0 },
+    gstIncluded: { type: Boolean, default: false }, // true = GST was already inside the menu prices
     gstAmount: { type: Number, default: 0 },
     total: { type: Number, default: 0 },
   },
@@ -47,16 +48,28 @@ const sessionSchema = new mongoose.Schema(
 
     // Coupon applied to this session (only the code is stored here)
     couponCode: { type: String, default: null },
+    // Phone number of the guest who applied the coupon (used for the "per user" limit)
+    couponPhone: { type: String, default: null },
 
     billSnapshot: { type: billSnapshotSchema, default: () => ({}) },
 
     paymentStatus: { type: String, enum: ["unpaid", "paid"], default: "unpaid" },
     paymentMode: { type: String, enum: ["razorpay", "counter"], default: null },
 
+    // What the customer said they will do (so staff know what to expect).
+    // This is NOT a payment, the session is "paid" only when money is really received.
+    payPreference: { type: String, enum: ["online", "counter"], default: null },
+
     billNumber: { type: String, default: null }, // e.g. SD-000125, created when paid
 
     billRequestedAt: { type: Date, default: null },
     paidAt: { type: Date, default: null },
+
+    // Filled when staff close a session without payment (e.g. guests left without paying)
+    closedAt: { type: Date, default: null },
+    closeNote: { type: String, default: "" },
+    // How much was still unpaid when the session was closed. More than 0 = a "walkout".
+    unpaidAmount: { type: Number, default: 0 },
   },
   { timestamps: true } // createdAt = when the session started
 );

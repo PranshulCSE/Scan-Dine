@@ -19,6 +19,12 @@ const paymentSchema = new mongoose.Schema(
 
     // Which admin marked the counter payment as paid
     receivedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Admin", default: null },
+
+    // true = money was received but we could NOT apply it to the bill automatically
+    // (for example the bill changed while the customer was paying). Staff must check
+    // it and refund or adjust manually. These show up as an alert on the dashboard.
+    needsReview: { type: Boolean, default: false },
+    note: { type: String, default: "" },
   },
   { timestamps: true }
 );

@@ -5,9 +5,17 @@ import { Router } from "express";
 import rateLimit from "express-rate-limit";
 
 import { startSession, getMySession } from "../controllers/sessionController.js";
+import {
+  getBill,
+  applyCoupon,
+  removeCoupon,
+  requestBill,
+  cancelBill,
+  payAtCounter,
+} from "../controllers/billController.js";
 import { protectCustomer } from "../middleware/authCustomer.js";
 import { validate } from "../middleware/validate.js";
-import { startSessionSchema } from "../validators/sessionValidator.js";
+import { startSessionSchema, applyCouponSchema } from "../validators/sessionValidator.js";
 
 const router = Router();
 
@@ -23,5 +31,13 @@ const startLimiter = rateLimit({
 
 router.post("/start", startLimiter, validate(startSessionSchema), startSession);
 router.get("/me", protectCustomer, getMySession);
+
+// Bill
+router.get("/me/bill", protectCustomer, getBill);
+router.post("/me/coupon", protectCustomer, validate(applyCouponSchema), applyCoupon);
+router.delete("/me/coupon", protectCustomer, removeCoupon);
+router.post("/me/request-bill", protectCustomer, requestBill);
+router.post("/me/cancel-bill", protectCustomer, cancelBill);
+router.post("/me/pay-at-counter", protectCustomer, payAtCounter);
 
 export default router;
