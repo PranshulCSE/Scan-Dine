@@ -6,6 +6,7 @@ import { ApiError } from "../utils/ApiError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendResponse } from "../utils/sendResponse.js";
 import { emitToSession, emitToAdmins } from "../socket/index.js";
+import { refreshFrozenBill } from "../utils/billing.js";
 
 // Which status can move to which. This stops mistakes like "served -> placed".
 const ALLOWED_MOVES = {
@@ -87,6 +88,9 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
   // Tell the customers at that table, and every admin dashboard (so all screens stay in sync)
   emitToSession(updated.session, "order:statusChanged", { orderId: updated._id, status: updated.status });
   emitToAdmins("order:statusChanged", view);
+
+  // A cancelled order must not stay in a bill that is already frozen
+  if (newStatus === "cancelled") await refreshFrozenBill(updated.session);
 
   sendResponse(res, 200, view, `Order marked as ${newStatus}`);
 });
