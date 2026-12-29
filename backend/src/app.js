@@ -21,6 +21,9 @@ import kitchenRoutes from "./routes/kitchenRoutes.js";
 import couponRoutes from "./routes/couponRoutes.js";
 import settingsRoutes from "./routes/settingsRoutes.js";
 import adminSessionRoutes from "./routes/adminSessionRoutes.js";
+import adminPaymentRoutes from "./routes/adminPaymentRoutes.js";
+import paymentRoutes from "./routes/paymentRoutes.js";
+import webhookRoutes from "./routes/webhookRoutes.js";
 
 const app = express();
 
@@ -35,8 +38,10 @@ app.use(
   })
 );
 
-// NOTE (for later): the Razorpay webhook needs the RAW request body to verify
-// its signature, so that route will be mounted BEFORE this line.
+// The Razorpay webhook needs the RAW request body to verify its signature,
+// so it is mounted BEFORE express.json() (which would convert the body to an object).
+app.use("/api/webhooks", express.raw({ type: "application/json", limit: "1mb" }), webhookRoutes);
+
 app.use(express.json({ limit: "1mb" })); // read JSON request bodies
 
 if (!isProduction) {
@@ -69,6 +74,7 @@ app.get("/api/health", (req, res) => {
 // Public (customers)
 app.use("/api", publicRoutes);
 app.use("/api/sessions", sessionRoutes);
+app.use("/api/payments", paymentRoutes);
 app.use("/api/orders", orderRoutes);
 
 // Admin
@@ -81,6 +87,7 @@ app.use("/api/admin/orders", kitchenRoutes);
 app.use("/api/admin/coupons", couponRoutes);
 app.use("/api/admin/settings", settingsRoutes);
 app.use("/api/admin/sessions", adminSessionRoutes);
+app.use("/api/admin/payments", adminPaymentRoutes);
 
 // (more routes will be added here in the next commits)
 
