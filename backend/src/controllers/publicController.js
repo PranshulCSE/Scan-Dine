@@ -4,6 +4,7 @@ import { Category } from "../models/Category.js";
 import { MenuItem } from "../models/MenuItem.js";
 import { Settings } from "../models/Settings.js";
 import { Table } from "../models/Table.js";
+import { isRazorpayConfigured } from "../config/razorpay.js";
 import { ApiError } from "../utils/ApiError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendResponse } from "../utils/sendResponse.js";
@@ -65,6 +66,8 @@ export const getPublicSettings = asyncHandler(async (req, res) => {
     gstPercent: s.gstPercent,
     priceIncludesGst: s.priceIncludesGst,
     payOnlineMandatory: s.payOnlineMandatory,
+    // The app shows the "Pay Online" button only when this is true
+    onlinePaymentsEnabled: isRazorpayConfigured,
     currency: s.currency,
   });
 });
