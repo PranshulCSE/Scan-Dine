@@ -29,6 +29,11 @@ export const env = {
   cloudinaryApiKey: process.env.CLOUDINARY_API_KEY,
   cloudinaryApiSecret: process.env.CLOUDINARY_API_SECRET,
 
+  // Razorpay (online payments). Optional: without these keys only counter payment works.
+  razorpayKeyId: process.env.RAZORPAY_KEY_ID,
+  razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET,
+  razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET,
+
   // Used only by the seed script to create the first admin
   seedAdminName: process.env.SEED_ADMIN_NAME || "Restaurant Owner",
   seedAdminEmail: process.env.SEED_ADMIN_EMAIL || "owner@scandine.com",
