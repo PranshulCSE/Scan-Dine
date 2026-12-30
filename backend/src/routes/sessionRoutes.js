@@ -13,6 +13,7 @@ import {
   cancelBill,
   payAtCounter,
 } from "../controllers/billController.js";
+import { downloadMyBill } from "../controllers/ebillController.js";
 import { protectCustomer } from "../middleware/authCustomer.js";
 import { validate } from "../middleware/validate.js";
 import { startSessionSchema, applyCouponSchema } from "../validators/sessionValidator.js";
@@ -34,6 +35,7 @@ router.get("/me", protectCustomer, getMySession);
 
 // Bill
 router.get("/me/bill", protectCustomer, getBill);
+router.get("/me/bill/pdf", protectCustomer, downloadMyBill); // unlocked only after payment
 router.post("/me/coupon", protectCustomer, validate(applyCouponSchema), applyCoupon);
 router.delete("/me/coupon", protectCustomer, removeCoupon);
 router.post("/me/request-bill", protectCustomer, requestBill);
