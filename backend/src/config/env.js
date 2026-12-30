@@ -24,6 +24,10 @@ export const env = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || "7d",
   clientUrl: process.env.CLIENT_URL || "http://localhost:5173",
 
+  // How many reverse proxies (nginx, load balancer) sit in front of the app.
+  // Needed so rate limiting sees the real customer IP. 0 = no proxy (local development).
+  trustProxy: Number(process.env.TRUST_PROXY) || 0,
+
   // Cloudinary (image storage). Optional: without these, image upload is disabled.
   cloudinaryCloudName: process.env.CLOUDINARY_CLOUD_NAME,
   cloudinaryApiKey: process.env.CLOUDINARY_API_KEY,

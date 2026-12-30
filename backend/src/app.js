@@ -22,10 +22,17 @@ import couponRoutes from "./routes/couponRoutes.js";
 import settingsRoutes from "./routes/settingsRoutes.js";
 import adminSessionRoutes from "./routes/adminSessionRoutes.js";
 import adminPaymentRoutes from "./routes/adminPaymentRoutes.js";
+import analyticsRoutes from "./routes/analyticsRoutes.js";
 import paymentRoutes from "./routes/paymentRoutes.js";
 import webhookRoutes from "./routes/webhookRoutes.js";
 
 const app = express();
+
+// Behind nginx / a cloud load balancer? Then trust its X-Forwarded-For header
+// so rate limiting and logs use the real client IP.
+if (env.trustProxy > 0) {
+  app.set("trust proxy", env.trustProxy);
+}
 
 // ---------- Security and basic middleware ----------
 
@@ -88,6 +95,7 @@ app.use("/api/admin/coupons", couponRoutes);
 app.use("/api/admin/settings", settingsRoutes);
 app.use("/api/admin/sessions", adminSessionRoutes);
 app.use("/api/admin/payments", adminPaymentRoutes);
+app.use("/api/admin/analytics", analyticsRoutes);
 
 // (more routes will be added here in the next commits)
 
