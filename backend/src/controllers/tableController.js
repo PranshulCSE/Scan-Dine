@@ -2,6 +2,7 @@
 
 import crypto from "crypto";
 import PDFDocument from "pdfkit";
+import { toPdfText } from "../utils/billPdf.js";
 
 import { Table } from "../models/Table.js";
 import { Settings } from "../models/Settings.js";
@@ -84,13 +85,17 @@ export const downloadAllQrPdf = asyncHandler(async (req, res) => {
     "Content-Type": "application/pdf",
     "Content-Disposition": 'attachment; filename="scandine-table-qr-codes.pdf"',
   });
+  doc.on("error", (error) => {
+    console.error("[qr pdf] PDF failed:", error.message);
+    res.destroy(error);
+  });
   doc.pipe(res); // send the PDF to the browser while it is being built
 
   tables.forEach((table, index) => {
     if (index > 0) doc.addPage();
 
     doc.font("Helvetica-Bold").fontSize(26).fillColor("#111111");
-    doc.text(settings.restaurantName, margin, 90, { width: contentWidth, align: "center" });
+    doc.text(toPdfText(settings.restaurantName), margin, 90, { width: contentWidth, align: "center" });
 
     doc.font("Helvetica-Bold").fontSize(64).fillColor("#c2410c");
     doc.text(`Table ${table.tableNumber}`, margin, 150, { width: contentWidth, align: "center" });

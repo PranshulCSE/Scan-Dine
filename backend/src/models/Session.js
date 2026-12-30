@@ -46,6 +46,12 @@ const sessionSchema = new mongoose.Schema(
 
     orders: [{ type: mongoose.Schema.Types.ObjectId, ref: "Order" }],
 
+    // Goes up by 1 every time something that changes the bill happens (an order is added,
+    // an order is cancelled, the bill is recalculated). The bill code saves a bill only if
+    // this number is still what it read, so two things happening at once cannot overwrite
+    // each other with an outdated total.
+    billVersion: { type: Number, default: 0 },
+
     // Coupon applied to this session (only the code is stored here)
     couponCode: { type: String, default: null },
     // Phone number of the guest who applied the coupon (used for the "per user" limit)
@@ -77,5 +83,8 @@ const sessionSchema = new mongoose.Schema(
 // Quickly find the running session of a table, or list all unpaid sessions
 sessionSchema.index({ table: 1, status: 1 });
 sessionSchema.index({ paymentStatus: 1, status: 1 });
+// Reports: "bills paid between two dates" and "tables closed between two dates"
+sessionSchema.index({ status: 1, paidAt: 1 });
+sessionSchema.index({ status: 1, closedAt: 1 });
 
 export const Session = mongoose.model("Session", sessionSchema);

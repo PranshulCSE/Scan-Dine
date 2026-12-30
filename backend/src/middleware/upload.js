@@ -8,12 +8,14 @@ import { ApiError } from "../utils/ApiError.js";
 
 const MAX_IMAGE_SIZE = 3 * 1024 * 1024; // 3 MB
 
-// Accept only image files
+// Accept only normal photo formats. SVG is NOT allowed: an SVG file can contain scripts.
+const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+
 const fileFilter = (req, file, cb) => {
-  if (file.mimetype.startsWith("image/")) {
+  if (ALLOWED_TYPES.includes(file.mimetype)) {
     cb(null, true);
   } else {
-    cb(new ApiError(400, "Only image files are allowed"));
+    cb(new ApiError(400, "Only JPG, PNG, WebP or GIF images are allowed"));
   }
 };
 

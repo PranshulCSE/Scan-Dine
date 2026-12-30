@@ -5,7 +5,7 @@ Guests scan the QR on their table, order from their phone, and pay **after** the
 (online with Razorpay or at the counter). The restaurant gets live orders, coupons,
 GST billing, e-bills (PDF) and sales reports.
 
-> Status: **backend complete**, frontend in progress (setup done, screens next).
+> Status: **backend and frontend complete** (customer flow + full admin panel). Not yet tested against a real MongoDB / Razorpay account, see "Known limitations".
 
 ## Features
 
@@ -33,7 +33,7 @@ GST billing, e-bills (PDF) and sales reports.
 
 Node.js (ESM), Express 4, MongoDB + Mongoose 8, Socket.io, Zod, JWT, bcryptjs,
 Razorpay SDK, PDFKit, qrcode, Cloudinary, Helmet, CORS, rate limiting.
-Frontend (planned): React, Vite, Tailwind CSS, shadcn/ui, TanStack Query.
+Frontend: React 18, Vite 5, Tailwind CSS 3, shadcn/ui, TanStack Query, react-router, socket.io-client.
 
 ## How a table session works
 
@@ -87,16 +87,16 @@ MongoDB data is kept in the `mongo-data` volume.
 | Variable | Required | Purpose |
 |---|---|---|
 | `MONGO_URI` | yes | MongoDB connection string |
-| `JWT_SECRET` | yes | Signs admin tokens (customer tokens use a derived secret) |
+| `JWT_SECRET` | yes | Signs admin tokens (customer tokens use a derived secret). Min 32 characters in production |
 | `PORT` | no | Default 5000 |
 | `NODE_ENV` | no | `development` or `production` |
 | `JWT_EXPIRES_IN` | no | Admin token lifetime, default 7d |
-| `CLIENT_URL` | no | Frontend URL: CORS origin and the base of QR links |
+| `CLIENT_URL` | no | Frontend URL(s), comma separated: CORS origins. The first one is the base of QR links |
 | `TRUST_PROXY` | no | Number of reverse proxies in front (nginx = 1) |
 | `CLOUDINARY_*` | no | Image upload (3 keys). Disabled if empty |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | no | Online payments. Only counter payment works if empty |
 | `RAZORPAY_WEBHOOK_SECRET` | no | Verifies Razorpay webhooks |
-| `SEED_ADMIN_*` | no | Name, email, password for `seed:admin` |
+| `SEED_ADMIN_*` | password required | Name, email, password for `seed:admin` (no default password) |
 
 ### Razorpay dashboard setup
 
@@ -215,3 +215,37 @@ scandine/
 
 - A single-use coupon applied on two tables at the same time can be used twice.
 - Bill PDFs print the current restaurant name and GSTIN, not a historical copy.
+
+## Admin panel screens
+
+| Screen | Path | Roles |
+|---|---|---|
+| Live orders | `/admin` | owner, staff, kitchen |
+| Tables and bills | `/admin/tables` | owner, staff |
+| QR codes | `/admin/qr` | owner, staff (add/delete/regenerate: owner) |
+| Menu items | `/admin/menu` | owner, staff |
+| Categories | `/admin/categories` | owner, staff |
+| Coupons | `/admin/coupons` | view: owner, staff. Change: owner |
+| Payment issues | `/admin/payments` | owner, staff |
+| Reports | `/admin/reports` | owner |
+| Settings | `/admin/settings` | view: owner, staff. Change: owner |
+
+Customer screens: `/t/<token>` (join), `/menu`, `/cart`, `/my-table`, `/bill`.
+
+## Known limitations
+
+- A coupon whose last use is taken by another table after a bill was frozen still gives its discount to that bill. The counter is not pushed above the limit and the admins get a `coupon:limitExceeded` event.
+- Bill PDFs print the current restaurant name and GSTIN, not the values at the time of the bill.
+- The PDF uses "Rs." and has no Hindi font.
+- QR links point to `localhost` unless `CLIENT_URL` is set in `backend/.env`.
+- The new-order sound needs one click on the page first (browser rule).
+- Coupons cannot be deleted, only disabled (old bills refer to them).
+- Refunds are done by hand in the Razorpay dashboard; the "Payment issues" screen only keeps the record.
+
+## Roadmap ideas
+
+- Prepaid mode: the kitchen gets an order only after payment.
+- Alert badge for payment issues on the live orders screen.
+- Image link option for dishes (upload is the only way now).
+- Automated tests (backend with a real test database, frontend end-to-end).
+- Deploy guide (Render / VPS + MongoDB Atlas).

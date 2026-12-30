@@ -57,7 +57,7 @@ const authenticate = async (socket, next) => {
 // Call this once from server.js
 export const initSocket = (httpServer) => {
   io = new Server(httpServer, {
-    cors: { origin: env.clientUrl, credentials: true },
+    cors: { origin: env.clientOrigins, credentials: true },
   });
 
   io.use(authenticate);
@@ -87,3 +87,18 @@ export const emitToAdmins = (event, payload) => {
 export const emitToSession = (sessionId, event, payload) => {
   if (io) io.to(sessionRoom(sessionId)).emit(event, payload);
 };
+
+// Disconnects every phone of a finished table (paid or closed) a few seconds AFTER the last
+// event was sent, so the phones still receive "session:paid" / "closed" first.
+export const disconnectSessionLater = (sessionId, delayMs = 5000) => {
+  if (!io) return;
+  const timer = setTimeout(() => io?.in(sessionRoom(sessionId)).disconnectSockets(true), delayMs);
+  timer.unref();
+};
+
+// Used by the graceful shutdown: closes all websockets (and the HTTP server under them)
+export const closeSocket = () =>
+  new Promise((resolve) => {
+    if (!io) return resolve();
+    io.close(() => resolve());
+  });

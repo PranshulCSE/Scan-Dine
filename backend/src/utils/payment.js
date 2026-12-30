@@ -8,7 +8,7 @@ import { Payment } from "../models/Payment.js";
 import { Session } from "../models/Session.js";
 import { Settings } from "../models/Settings.js";
 import { Table } from "../models/Table.js";
-import { emitToAdmins, emitToSession } from "../socket/index.js";
+import { disconnectSessionLater, emitToAdmins, emitToSession } from "../socket/index.js";
 
 // Next bill number like "SD-000125". The prefix comes from the admin settings.
 const allocateBillNumber = async () => {
@@ -82,7 +82,25 @@ export const settleSession = async ({ session, mode, payment = null, receivedBy 
   // The coupon is "used" only now, when the bill is really paid
   if (paidSession.couponCode) {
     await safely("coupon usage", async () => {
-      const coupon = await Coupon.findOneAndUpdate({ code: paidSession.couponCode }, { $inc: { usedCount: 1 } });
+      // The counter goes up only while the coupon still has uses left (atomic, one query),
+      // so many payments at the same moment cannot push usedCount past the limit.
+      const code = paidSession.couponCode;
+      let coupon = await Coupon.findOneAndUpdate(
+        { code, $or: [{ usageLimit: null }, { $expr: { $lt: ["$usedCount", "$usageLimit"] } }] },
+        { $inc: { usedCount: 1 } }
+      );
+
+      if (!coupon) {
+        // Someone else used the last use after this bill was frozen. The guest already pays the
+        // discounted price, so the payment stands. We do not count it above the limit,
+        // we tell the staff instead.
+        coupon = await Coupon.findOne({ code });
+        if (coupon) {
+          console.warn(`[payment] coupon ${code} was used above its limit`);
+          emitToAdmins("coupon:limitExceeded", { code, sessionId: paidSession._id });
+        }
+      }
+
       if (coupon) {
         await CouponUsage.create({
           coupon: coupon._id,
@@ -121,6 +139,7 @@ export const settleSession = async ({ session, mode, payment = null, receivedBy 
   };
   emitToSession(paidSession._id, "session:paid", info);
   emitToAdmins("session:paid", info);
+  disconnectSessionLater(paidSession._id); // the table is finished: no need to keep the phones connected
 
   return { claimed: true, session: paidSession };
 };

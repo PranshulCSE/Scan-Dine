@@ -1,6 +1,7 @@
 // Validation rules for the admin settings API.
 
 import { z } from "zod";
+import { httpUrl } from "../utils/safeUrl.js";
 
 // Indian GSTIN format: 2 digits + 5 letters + 4 digits + letter + letter/digit + Z + letter/digit
 const GSTIN_REGEX = /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/;
@@ -10,7 +11,7 @@ export const updateSettingsSchema = z
     restaurantName: z.string().trim().min(1, "Restaurant name is required").max(80),
     address: z.string().trim().max(200),
     phone: z.string().trim().max(20),
-    logo: z.string().trim().url("Logo must be a valid URL").or(z.literal("")),
+    logo: httpUrl("Logo must be a valid URL").or(z.literal("")),
 
     gstEnabled: z.boolean(),
     gstPercent: z.coerce

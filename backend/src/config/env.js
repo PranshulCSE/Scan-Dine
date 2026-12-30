@@ -16,13 +16,30 @@ for (const name of requiredVars) {
   }
 }
 
+// A weak or copied-from-the-example secret lets anyone forge login tokens.
+// In production we refuse to start with one.
+const PLACEHOLDER_SECRETS = ["change-this-to-a-long-random-string", "changeme", "secret", "your-secret"];
+if (process.env.NODE_ENV === "production") {
+  const secret = process.env.JWT_SECRET;
+  if (secret.length < 32 || PLACEHOLDER_SECRETS.includes(secret.toLowerCase())) {
+    throw new Error("JWT_SECRET is too weak for production. Use a random string of at least 32 characters.");
+  }
+}
+
+// CLIENT_URL may hold several addresses separated by commas (for example the real site and a staging site)
+const clientUrls = (process.env.CLIENT_URL || "http://localhost:5173")
+  .split(",")
+  .map((url) => url.trim().replace(/\/$/, ""))
+  .filter(Boolean);
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
   port: Number(process.env.PORT) || 5000,
   mongoUri: process.env.MONGO_URI,
   jwtSecret: process.env.JWT_SECRET,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || "7d",
-  clientUrl: process.env.CLIENT_URL || "http://localhost:5173",
+  clientUrl: clientUrls[0], // the main address: used inside QR codes
+  clientOrigins: clientUrls, // every address allowed by CORS and Socket.io
 
   // How many reverse proxies (nginx, load balancer) sit in front of the app.
   // Needed so rate limiting sees the real customer IP. 0 = no proxy (local development).
@@ -41,7 +58,8 @@ export const env = {
   // Used only by the seed script to create the first admin
   seedAdminName: process.env.SEED_ADMIN_NAME || "Restaurant Owner",
   seedAdminEmail: process.env.SEED_ADMIN_EMAIL || "owner@scandine.com",
-  seedAdminPassword: process.env.SEED_ADMIN_PASSWORD || "Admin@12345",
+  // No default password on purpose: seedAdmin.js refuses to run without SEED_ADMIN_PASSWORD
+  seedAdminPassword: process.env.SEED_ADMIN_PASSWORD || "",
 };
 
 export const isProduction = env.nodeEnv === "production";

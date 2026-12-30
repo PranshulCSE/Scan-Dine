@@ -10,6 +10,7 @@ import rateLimit from "express-rate-limit";
 import { env, isProduction } from "./config/env.js";
 import { notFound, errorHandler } from "./middleware/errorHandler.js";
 import authRoutes from "./routes/authRoutes.js";
+import adminUserRoutes from "./routes/adminUserRoutes.js";
 import categoryRoutes from "./routes/categoryRoutes.js";
 import menuItemRoutes from "./routes/menuItemRoutes.js";
 import uploadRoutes from "./routes/uploadRoutes.js";
@@ -40,7 +41,7 @@ app.use(helmet()); // adds safe HTTP headers
 
 app.use(
   cors({
-    origin: env.clientUrl, // only our frontend can call this API from a browser
+    origin: env.clientOrigins, // only our frontend address(es) can call this API from a browser
     credentials: true,
   })
 );
@@ -54,6 +55,15 @@ app.use(express.json({ limit: "1mb" })); // read JSON request bodies
 if (!isProduction) {
   app.use(morgan("dev")); // logs every request in the terminal while developing
 }
+
+// Simple route to check that the server is running
+app.get("/api/health", (req, res) => {
+  res.json({
+    success: true,
+    message: "ScanDine API is running",
+    time: new Date().toISOString(),
+  });
+});
 
 // A general limit to protect the API from spam (300 requests per 15 minutes per IP)
 app.use(
@@ -69,15 +79,6 @@ app.use(
 
 // ---------- Routes ----------
 
-// Simple route to check that the server is running
-app.get("/api/health", (req, res) => {
-  res.json({
-    success: true,
-    message: "ScanDine API is running",
-    time: new Date().toISOString(),
-  });
-});
-
 // Public (customers)
 app.use("/api", publicRoutes);
 app.use("/api/sessions", sessionRoutes);
@@ -86,6 +87,7 @@ app.use("/api/orders", orderRoutes);
 
 // Admin
 app.use("/api/admin/auth", authRoutes);
+app.use("/api/admin/users", adminUserRoutes);
 app.use("/api/admin/categories", categoryRoutes);
 app.use("/api/admin/menu-items", menuItemRoutes);
 app.use("/api/admin/upload", uploadRoutes);

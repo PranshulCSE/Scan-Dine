@@ -1,6 +1,7 @@
 // Admin / kitchen APIs for the live orders dashboard.
 
 import { Order } from "../models/Order.js";
+import { Session } from "../models/Session.js";
 import { Table } from "../models/Table.js";
 import { ApiError } from "../utils/ApiError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
@@ -43,9 +44,11 @@ export const getOrders = asyncHandler(async (req, res) => {
     .filter((s) => allStatuses.includes(s));
   const statuses = requested.length > 0 ? requested : ["placed", "preparing", "ready"];
 
-  // Old orders first, because the kitchen should cook in the order they came
+  // Live orders: oldest first, because the kitchen should cook in the order they came.
+  // History (served / cancelled): NEWEST first, otherwise the 200 oldest orders ever would show.
+  const isHistory = statuses.every((status) => ["served", "cancelled"].includes(status));
   const orders = await Order.find({ status: { $in: statuses } })
-    .sort({ createdAt: 1 })
+    .sort({ createdAt: isHistory ? -1 : 1 })
     .limit(200)
     .lean();
 
@@ -71,6 +74,15 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
     throw new ApiError(400, `An order that is "${order.status}" cannot be changed to "${newStatus}".`);
   }
 
+  // An order cannot be cancelled after its table has paid or been closed: the bill and the
+  // e-bill are already final, and a cancel would make them disagree with the order list.
+  if (newStatus === "cancelled") {
+    const session = await Session.findById(order.session).select("status");
+    if (session && ["paid", "closed"].includes(session.status)) {
+      throw new ApiError(409, "This table has already paid or been closed, so its orders can no longer be cancelled.");
+    }
+  }
+
   // Update only if the status is still what we just read. If another staff member
   // changed it a moment ago, this does nothing instead of overwriting their change.
   const updated = await Order.findOneAndUpdate(
@@ -89,8 +101,12 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
   emitToSession(updated.session, "order:statusChanged", { orderId: updated._id, status: updated.status });
   emitToAdmins("order:statusChanged", view);
 
-  // A cancelled order must not stay in a bill that is already frozen
-  if (newStatus === "cancelled") await refreshFrozenBill(updated.session);
+  // A cancelled order must not stay in a bill. billVersion goes up so that a bill being
+  // frozen at this very moment notices the change, then a frozen bill is recalculated.
+  if (newStatus === "cancelled") {
+    await Session.updateOne({ _id: updated.session }, { $inc: { billVersion: 1 } });
+    await refreshFrozenBill(updated.session);
+  }
 
   sendResponse(res, 200, view, `Order marked as ${newStatus}`);
 });

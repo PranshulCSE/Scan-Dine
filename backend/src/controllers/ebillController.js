@@ -32,6 +32,11 @@ const sendBillPdf = async (req, res, session) => {
   });
 
   const doc = createBillDocument();
+  // If building the PDF fails half way, stop the response instead of leaving the browser waiting
+  doc.on("error", (error) => {
+    console.error("[ebill] PDF failed:", error.message);
+    res.destroy(error);
+  });
   doc.pipe(res);
   renderBillPdf(doc, data);
   doc.end();

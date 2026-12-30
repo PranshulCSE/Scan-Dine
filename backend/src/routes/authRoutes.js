@@ -4,10 +4,10 @@
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
 
-import { login, getMe } from "../controllers/authController.js";
+import { login, getMe, changePassword } from "../controllers/authController.js";
 import { protectAdmin } from "../middleware/authAdmin.js";
 import { validate } from "../middleware/validate.js";
-import { loginSchema } from "../validators/authValidator.js";
+import { changePasswordSchema, loginSchema } from "../validators/authValidator.js";
 
 const router = Router();
 
@@ -23,5 +23,6 @@ const loginLimiter = rateLimit({
 
 router.post("/login", loginLimiter, validate(loginSchema), login);
 router.get("/me", protectAdmin, getMe);
+router.post("/change-password", loginLimiter, protectAdmin, validate(changePasswordSchema), changePassword);
 
 export default router;

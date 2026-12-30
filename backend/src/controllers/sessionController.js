@@ -9,6 +9,7 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendResponse } from "../utils/sendResponse.js";
 import { signCustomerToken } from "../utils/customerToken.js";
 import { getSessionView } from "../utils/sessionView.js";
+import { emitToAdmins } from "../socket/index.js";
 
 const MAX_GUESTS_PER_TABLE = 20;
 const OPEN_STATUSES = ["active", "bill_requested"]; // sessions that people can still join
@@ -21,6 +22,10 @@ const OPEN_STATUSES = ["active", "bill_requested"]; // sessions that people can 
 const findOrCreateOpenSession = async (tableId) => {
   for (let attempt = 0; attempt < 4; attempt++) {
     const table = await Table.findById(tableId);
+    // The table may have been deleted or switched off while we were working
+    if (!table || !table.isActive) {
+      throw new ApiError(404, "This QR code is not valid. Please ask the staff for help.");
+    }
 
     if (table.currentSession) {
       const existing = await Session.findById(table.currentSession);
@@ -40,10 +45,14 @@ const findOrCreateOpenSession = async (tableId) => {
     // Table is free: create a session and try to claim the table
     const fresh = await Session.create({ table: table._id, customers: [] });
     const claimed = await Table.findOneAndUpdate(
-      { _id: table._id, currentSession: null },
+      { _id: table._id, currentSession: null, isActive: true },
       { currentSession: fresh._id, status: "occupied" }
     );
-    if (claimed) return fresh;
+    if (claimed) {
+      // Turn the table "occupied" on the admin Tables screen without a refresh
+      emitToAdmins("table:statusChanged", { tableId: table._id, tableNumber: table.tableNumber, status: "occupied" });
+      return fresh;
+    }
 
     // Someone else claimed the table a moment before us. Remove ours and retry,
     // the next loop will find THEIR session and join it.

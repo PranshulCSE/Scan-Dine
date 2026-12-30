@@ -7,6 +7,7 @@ import { env } from "../config/env.js";
 // We store only the admin id and role inside it. Never put passwords in a token.
 export const signAdminToken = (admin) => {
   return jwt.sign({ id: admin._id, role: admin.role }, env.jwtSecret, {
+    algorithm: "HS256",
     expiresIn: env.jwtExpiresIn,
   });
 };
@@ -14,5 +15,5 @@ export const signAdminToken = (admin) => {
 // Returns the data inside the token, or throws if it is invalid / expired.
 // (our error handler converts that into a nice 401 response)
 export const verifyToken = (token) => {
-  return jwt.verify(token, env.jwtSecret);
+  return jwt.verify(token, env.jwtSecret, { algorithms: ["HS256"] });
 };

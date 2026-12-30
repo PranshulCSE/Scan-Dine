@@ -7,6 +7,7 @@
 import PDFDocument from "pdfkit";
 
 import { Order } from "../models/Order.js";
+import { Payment } from "../models/Payment.js";
 import { Settings } from "../models/Settings.js";
 import { Table } from "../models/Table.js";
 import { round2 } from "./money.js";
@@ -14,18 +15,23 @@ import { round2 } from "./money.js";
 // The standard PDF font (Helvetica) can only draw Latin letters. Characters from other
 // scripts (like Hindi) would come out as garbage, so we replace them with "?".
 // The ₹ sign is not in Helvetica either, so the bill uses "Rs.".
-const toPdfText = (text) =>
+export const toPdfText = (text) =>
   String(text ?? "").replace(/[^\u0020-\u007E\u00A0-\u00FF\u2013\u2014\u2018\u2019\u201C\u201D\u2022\u2026]/g, "?");
+
+// Cuts a long text so it cannot run into the amount on the same line
+const shorten = (text, max = 28) => (String(text).length > max ? `${String(text).slice(0, max - 3)}...` : String(text));
 
 const money = (amount) => `Rs. ${Number(amount).toFixed(2)}`;
 
 // ---------- Step 1: collect the data ----------
 
 export const buildBillData = async (session) => {
-  const [settings, table, orders] = await Promise.all([
+  const [settings, table, orders, counterPayment] = await Promise.all([
     Settings.getSettings(),
     Table.findById(session.table).select("tableNumber"),
     Order.find({ _id: { $in: session.orders } }).sort({ createdAt: 1 }).lean(),
+    // How the money was taken at the counter: cash, upi or card
+    Payment.findOne({ session: session._id, status: "success", mode: { $in: ["cash", "upi", "card"] } }).select("mode").lean(),
   ]);
 
   // Merge the same dish (same name AND same price) from different orders into one line.
@@ -59,6 +65,7 @@ export const buildBillData = async (session) => {
     guests: session.customers.map((customer) => customer.name),
     paidAt: session.paidAt,
     paymentMode: session.paymentMode,
+    counterMode: counterPayment ? counterPayment.mode : null,
     items,
     bill,
     couponCode: session.couponCode,
@@ -100,7 +107,7 @@ export const renderBillPdf = (doc, data) => {
   const totalRow = (label, value, { bold = false, size = 10, color = COLOR.text } = {}) => {
     const y = doc.y;
     doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(size).fillColor(color);
-    doc.text(toPdfText(label), left, y, { width: width * 0.6, lineBreak: false });
+    doc.text(toPdfText(shorten(label)), left, y, { width: width * 0.6, lineBreak: false });
     doc.text(value, left + width * 0.6, y, { width: width * 0.4, align: "right" });
     doc.moveDown(0.35);
   };
@@ -148,12 +155,16 @@ export const renderBillPdf = (doc, data) => {
 
   const bottomLimit = doc.page.height - doc.page.margins.bottom - 200; // keep room for the totals
   for (const item of data.items) {
-    if (doc.y > bottomLimit) {
+    // Measure the row first: a long dish name wraps onto several lines. If the row does not fit
+    // on this page, start a new page BEFORE drawing, so name and amounts stay on the same line.
+    doc.font("Helvetica").fontSize(10);
+    const rowHeight = doc.heightOfString(toPdfText(item.name), { width: colWidth.name });
+    if (doc.y > bottomLimit || doc.y + rowHeight > doc.page.height - doc.page.margins.bottom) {
       doc.addPage();
       header();
     }
     const y = doc.y;
-    doc.font("Helvetica").fontSize(10).fillColor(COLOR.text);
+    doc.fillColor(COLOR.text);
     doc.text(toPdfText(item.name), col.name, y, { width: colWidth.name });
     const rowBottom = doc.y; // the name may wrap onto 2 lines
     doc.text(String(item.qty), col.qty, y, { width: colWidth.qty, align: "right" });
@@ -184,7 +195,8 @@ export const renderBillPdf = (doc, data) => {
   totalRow("TOTAL", money(bill.total), { bold: true, size: 13 });
 
   doc.moveDown(0.5);
-  const modeText = data.paymentMode === "razorpay" ? "Online (Razorpay)" : "Paid at counter";
+  const COUNTER_LABELS = { cash: "Cash at counter", upi: "UPI at counter", card: "Card at counter" };
+  const modeText = data.paymentMode === "razorpay" ? "Online (Razorpay)" : COUNTER_LABELS[data.counterMode] || "Paid at counter";
   doc.font("Helvetica").fontSize(9).fillColor(COLOR.muted).text(`Payment: ${modeText}`, left, doc.y, { width, align: "right" });
 
   // ----- Footer -----

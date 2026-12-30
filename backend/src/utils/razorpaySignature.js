@@ -10,7 +10,9 @@ const hmacHex = (data, secret) => crypto.createHmac("sha256", secret).update(dat
 
 // Compares two hex signatures in constant time (so timing cannot leak the answer)
 const signaturesMatch = (expectedHex, givenHex) => {
-  if (typeof givenHex !== "string") return false;
+  // Only a full 64-character hex string is accepted. Buffer.from(..., "hex") silently
+  // stops at the first non-hex character, so "validSignature" + "ZZ" would pass without this.
+  if (typeof givenHex !== "string" || !/^[0-9a-f]{64}$/i.test(givenHex)) return false;
 
   const expected = Buffer.from(expectedHex, "hex");
   const given = Buffer.from(givenHex, "hex");

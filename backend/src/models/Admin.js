@@ -27,6 +27,9 @@ const adminSchema = new mongoose.Schema(
 
     // Lets the owner disable an account without deleting it
     isActive: { type: Boolean, default: true },
+
+    // Set whenever the password changes. Login tokens made BEFORE this moment stop working.
+    passwordChangedAt: { type: Date, default: null },
   },
   { timestamps: true } // adds createdAt and updatedAt automatically
 );
@@ -34,6 +37,7 @@ const adminSchema = new mongoose.Schema(
 // Hash a plain password and store it in passwordHash
 adminSchema.methods.setPassword = async function (plainPassword) {
   this.passwordHash = await bcrypt.hash(plainPassword, 10);
+  this.passwordChangedAt = new Date();
 };
 
 // Check a plain password against the stored hash

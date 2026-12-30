@@ -16,9 +16,11 @@ import {
   freezeBill,
   getSessionSubtotal,
   settingsFromSnapshot,
+  supersedeOpenOnlinePayments,
 } from "../utils/billing.js";
 import { Settings } from "../models/Settings.js";
 import { emitToAdmins, emitToSession } from "../socket/index.js";
+import { isRazorpayConfigured } from "../config/razorpay.js";
 
 const EMPTY_BILL = { subtotal: 0, discount: 0, gstPercent: 0, gstIncluded: false, gstAmount: 0, total: 0 };
 
@@ -73,15 +75,23 @@ const saveCoupon = async (session, coupon, phone) => {
     update.billSnapshot = bill;
   }
 
-  // "status: session.status" makes sure nothing changed while we were calculating
-  const updated = await Session.findOneAndUpdate(
-    { _id: session._id, status: session.status, paymentStatus: "unpaid" },
-    update,
-    { new: true }
-  );
+  // "status" and "billVersion" make sure nothing changed while we were calculating
+  const filter = { _id: session._id, status: session.status, paymentStatus: "unpaid" };
+  if (bill) {
+    filter.billVersion = session.billVersion ?? 0;
+    update.$inc = { billVersion: 1 };
+  }
+  const updated = await Session.findOneAndUpdate(filter, update, { new: true });
   if (!updated) throw new ApiError(409, "Your table changed just now. Please refresh and try again.");
 
-  if (bill) emitToSession(session._id, "bill:updated", { billSnapshot: bill, couponCode: updated.couponCode });
+  if (bill) {
+    // The amount changed, so an open online payment for the old amount is no longer valid
+    await supersedeOpenOnlinePayments(session._id);
+
+    const table = await Table.findById(session.table).select("tableNumber");
+    emitToSession(session._id, "bill:updated", { billSnapshot: bill, couponCode: updated.couponCode });
+    emitToAdmins("bill:updated", { sessionId: session._id, tableNumber: table ? table.tableNumber : null, total: bill.total });
+  }
   return updated;
 };
 
@@ -161,8 +171,15 @@ export const payAtCounter = asyncHandler(async (req, res) => {
 
   if (session.status !== "bill_requested") throw new ApiError(409, "Please request the bill first.");
 
+  // All orders were cancelled: there is nothing to pay
+  if (session.billSnapshot.subtotal <= 0) {
+    throw new ApiError(400, "There is nothing to pay on this bill. Please ask the staff.");
+  }
+
   const settings = await Settings.getSettings();
-  if (settings.payOnlineMandatory) {
+  // "Online only" is respected only while online payment can really work.
+  // Otherwise guests would be locked out of paying completely.
+  if (settings.payOnlineMandatory && isRazorpayConfigured) {
     throw new ApiError(403, "This restaurant accepts online payment only. Please pay online.");
   }
 
@@ -192,10 +209,13 @@ export const cancelBill = asyncHandler(async (req, res) => {
 
   const updated = await Session.findOneAndUpdate(
     { _id: session._id, status: "bill_requested", paymentStatus: "unpaid" },
-    { status: "active", billSnapshot: EMPTY_BILL, billRequestedAt: null },
+    { status: "active", billSnapshot: EMPTY_BILL, billRequestedAt: null, payPreference: null, $inc: { billVersion: 1 } },
     { new: true }
   );
   if (!updated) throw new ApiError(409, "The bill cannot be cancelled now.");
+
+  // An online payment that was opened for the frozen bill must not be used any more
+  await supersedeOpenOnlinePayments(updated._id);
 
   const table = await setTableStatus(updated, "occupied");
 

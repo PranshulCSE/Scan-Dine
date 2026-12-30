@@ -5,6 +5,7 @@ import { Category } from "../models/Category.js";
 import { ApiError } from "../utils/ApiError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendResponse } from "../utils/sendResponse.js";
+import { deleteCloudinaryImage } from "../utils/cloudinaryImage.js";
 
 // Makes a search text safe to use inside a regex (so "(" or "*" do not break it)
 const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -20,7 +21,12 @@ export const getMenuItems = asyncHandler(async (req, res) => {
   const { category, search, isVeg, isAvailable } = req.query;
 
   const filter = {};
-  if (category) filter.category = category;
+  // Only a plain 24-character id is accepted. Without this check, ?category[$ne]=x would be
+  // read by Express as an object and sent to MongoDB as a query operator.
+  if (category) {
+    if (typeof category !== "string" || !/^[a-f\d]{24}$/i.test(category)) throw new ApiError(400, "Invalid category");
+    filter.category = category;
+  }
   if (isVeg === "true" || isVeg === "false") filter.isVeg = isVeg === "true";
   if (isAvailable === "true" || isAvailable === "false") filter.isAvailable = isAvailable === "true";
   if (search) filter.name = { $regex: escapeRegex(String(search).trim()), $options: "i" };
@@ -44,11 +50,16 @@ export const createMenuItem = asyncHandler(async (req, res) => {
 export const updateMenuItem = asyncHandler(async (req, res) => {
   if (req.body.category) await ensureCategoryExists(req.body.category);
 
+  // The old photo is needed to clean it up when it gets replaced or removed
+  const old = await MenuItem.findById(req.params.id).select("image").lean();
+
   const item = await MenuItem.findByIdAndUpdate(req.params.id, req.body, {
     new: true,
     runValidators: true,
   });
   if (!item) throw new ApiError(404, "Menu item not found");
+
+  if (old?.image && old.image !== item.image) await deleteCloudinaryImage(old.image);
 
   sendResponse(res, 200, item, "Menu item updated");
 });
@@ -71,6 +82,8 @@ export const setAvailability = asyncHandler(async (req, res) => {
 export const deleteMenuItem = asyncHandler(async (req, res) => {
   const item = await MenuItem.findByIdAndDelete(req.params.id);
   if (!item) throw new ApiError(404, "Menu item not found");
+
+  await deleteCloudinaryImage(item.image);
 
   sendResponse(res, 200, null, "Menu item deleted");
 });

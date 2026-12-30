@@ -5,6 +5,7 @@
 import { Coupon } from "../models/Coupon.js";
 import { CouponUsage } from "../models/CouponUsage.js";
 import { Order } from "../models/Order.js";
+import { Payment } from "../models/Payment.js";
 import { Session } from "../models/Session.js";
 import { Settings } from "../models/Settings.js";
 import { Table } from "../models/Table.js";
@@ -135,22 +136,24 @@ export const freezeBill = async (session) => {
   const { bill, coupon, couponProblem, chargeableCount } = await buildBill(session);
   if (chargeableCount === 0) throw new ApiError(400, "There are no orders on this table yet, so there is nothing to bill.");
 
-  // The update works ONLY if the session is still "active" AND has exactly the same number
-  // of orders we just added up. If someone placed a new order a moment ago, the bill we
-  // calculated would be wrong, so we stop and ask to try again.
+  // The update works ONLY if the session is still "active" AND its billVersion is exactly
+  // what we read. billVersion goes up whenever an order is added or cancelled, so if anything
+  // changed while we were calculating (a new order, or a cancelled one), the bill we calculated
+  // would be wrong, so we stop and ask to try again.
   const updated = await Session.findOneAndUpdate(
-    { _id: session._id, status: "active", orders: { $size: session.orders.length } },
+    { _id: session._id, status: "active", billVersion: session.billVersion ?? 0 },
     {
       status: "bill_requested",
       billSnapshot: bill,
       billRequestedAt: new Date(),
       couponCode: coupon ? coupon.code : null,
       couponPhone: coupon ? session.couponPhone : null,
+      $inc: { billVersion: 1 },
     },
     { new: true }
   );
   if (!updated) {
-    throw new ApiError(409, "A new order was just placed at this table. Please check the orders and try again.");
+    throw new ApiError(409, "The orders of this table just changed. Please check the orders and try again.");
   }
 
   return { session: updated, bill, couponProblem };
@@ -158,20 +161,42 @@ export const freezeBill = async (session) => {
 
 // When a bill is already frozen (bill_requested) and an order gets cancelled by the
 // kitchen, the frozen amounts would be wrong. This recalculates and saves them again.
+//
+// The save works only if billVersion is still what we read. If another cancellation
+// happened at the same moment, we simply read again and recalculate, so the LAST
+// calculation always sees every cancelled order (no stale total overwrites a newer one).
 export const refreshFrozenBill = async (sessionId) => {
-  const session = await Session.findById(sessionId);
-  if (!session || session.status !== "bill_requested") return;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const session = await Session.findById(sessionId);
+    if (!session || session.status !== "bill_requested") return;
 
-  const { bill, coupon } = await buildBill(session, session.billSnapshot);
+    const { bill, coupon } = await buildBill(session, session.billSnapshot);
 
-  const updated = await Session.findOneAndUpdate(
-    { _id: session._id, status: "bill_requested" },
-    { billSnapshot: bill, couponCode: coupon ? coupon.code : null, couponPhone: coupon ? session.couponPhone : null },
-    { new: true }
+    const updated = await Session.findOneAndUpdate(
+      { _id: session._id, status: "bill_requested", billVersion: session.billVersion ?? 0 },
+      {
+        billSnapshot: bill,
+        couponCode: coupon ? coupon.code : null,
+        couponPhone: coupon ? session.couponPhone : null,
+        $inc: { billVersion: 1 },
+      },
+      { new: true }
+    );
+    if (!updated) continue; // something changed while we calculated: try again
+
+    const table = await Table.findById(session.table).select("tableNumber");
+    emitToSession(session._id, "bill:updated", { billSnapshot: bill, couponCode: updated.couponCode });
+    emitToAdmins("bill:updated", { sessionId: session._id, tableNumber: table ? table.tableNumber : null, total: bill.total });
+    return;
+  }
+};
+
+// Online payments that were started for an OLD bill amount can no longer be applied.
+// We mark them "failed" so a new payment can be started for the new amount.
+// (If the customer still pays the old one, confirmOnlinePayment flags it for staff review.)
+export const supersedeOpenOnlinePayments = async (sessionId) => {
+  await Payment.updateMany(
+    { session: sessionId, mode: "razorpay", status: "created" },
+    { status: "failed", note: "The bill changed before this payment was completed" }
   );
-  if (!updated) return;
-
-  const table = await Table.findById(session.table).select("tableNumber");
-  emitToSession(session._id, "bill:updated", { billSnapshot: bill, couponCode: updated.couponCode });
-  emitToAdmins("bill:updated", { sessionId: session._id, tableNumber: table ? table.tableNumber : null, total: bill.total });
 };

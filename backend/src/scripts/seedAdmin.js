@@ -9,6 +9,11 @@ import { Settings } from "../models/Settings.js";
 
 const seed = async () => {
   try {
+    // A built-in default password would be known to everyone, so we require your own
+    if (env.seedAdminPassword.length < 8) {
+      throw new Error("Set SEED_ADMIN_PASSWORD in your .env file (at least 8 characters), then run this again.");
+    }
+
     await mongoose.connect(env.mongoUri);
     console.log("Connected to MongoDB");
 

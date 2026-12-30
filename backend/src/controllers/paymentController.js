@@ -22,6 +22,64 @@ const requireRazorpay = () => {
   if (!isRazorpayConfigured) throw new ApiError(503, "Online payment is not available right now. Please pay at the counter.");
 };
 
+// How long a half-made payment record (no Razorpay order id yet) is trusted. After this we
+// assume the server crashed while creating it and replace it.
+const STALE_PLACEHOLDER_MS = 30 * 1000;
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Finds the open Razorpay payment of this bill, or makes a new one.
+//
+// Double-tap safety: we FIRST save a placeholder Payment record, and only then call Razorpay.
+// A unique index allows only one open record per session and amount, so when two requests
+// arrive together, only one of them can create the placeholder and call Razorpay.
+// The other one waits a moment and uses the order the first one made.
+const getOrCreatePayment = async (session, total, amountPaise) => {
+  const openFilter = { session: session._id, mode: "razorpay", status: "created", amount: total };
+
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const existing = await Payment.findOne(openFilter);
+
+    if (existing?.razorpayOrderId) return existing;
+
+    if (existing) {
+      // Someone else is creating the Razorpay order right now (or crashed doing it)
+      if (Date.now() - existing.createdAt.getTime() > STALE_PLACEHOLDER_MS) {
+        await Payment.deleteOne({ _id: existing._id, razorpayOrderId: null });
+      } else {
+        await wait(400);
+      }
+      continue;
+    }
+
+    let placeholder;
+    try {
+      placeholder = await Payment.create({ session: session._id, mode: "razorpay", amount: total, status: "created" });
+    } catch (error) {
+      if (error?.code === 11000) continue; // lost the race, loop and use the winner's record
+      throw error;
+    }
+
+    try {
+      const order = await razorpay.orders.create({
+        amount: amountPaise,
+        currency: "INR",
+        receipt: `sd_${session._id}`,
+        notes: { sessionId: String(session._id) },
+      });
+      placeholder.razorpayOrderId = order.id;
+      await placeholder.save();
+      return placeholder;
+    } catch (error) {
+      await Payment.deleteOne({ _id: placeholder._id, razorpayOrderId: null }); // free the slot for a retry
+      console.error("Razorpay order creation failed:", error?.error?.description || error.message);
+      throw new ApiError(502, "Could not start the online payment. Please try again or pay at the counter.");
+    }
+  }
+
+  throw new ApiError(409, "Your payment is being prepared. Please try again in a moment.");
+};
+
 // POST /api/payments/razorpay/create
 export const createRazorpayOrder = asyncHandler(async (req, res) => {
   requireRazorpay();
@@ -37,40 +95,12 @@ export const createRazorpayOrder = asyncHandler(async (req, res) => {
 
   const amountPaise = Math.round(total * 100); // Razorpay works in paise (Rs.1 = 100 paise)
 
-  // If the customer already opened checkout for this same amount, reuse that order
-  // instead of creating a new one every time they tap "Pay".
-  let payment = await Payment.findOne({
-    session: session._id,
-    mode: "razorpay",
-    status: "created",
-    amount: total,
-  });
+  // Reuses the order if the customer already opened checkout for this same amount
+  const alreadyHadOne = await Payment.exists({ session: session._id, mode: "razorpay", status: "created", amount: total, razorpayOrderId: { $ne: null } });
+  const payment = await getOrCreatePayment(session, total, amountPaise);
 
-  if (!payment) {
-    let order;
-    try {
-      order = await razorpay.orders.create({
-        amount: amountPaise,
-        currency: "INR",
-        receipt: `sd_${session._id}`,
-        notes: { sessionId: String(session._id) },
-      });
-    } catch (error) {
-      console.error("Razorpay order creation failed:", error?.error?.description || error.message);
-      throw new ApiError(502, "Could not start the online payment. Please try again or pay at the counter.");
-    }
-
-    payment = await Payment.create({
-      session: session._id,
-      mode: "razorpay",
-      amount: total,
-      status: "created",
-      razorpayOrderId: order.id,
-    });
-
-    // Tell the staff this table chose online payment (best effort, not important if it fails)
-    await Session.updateOne({ _id: session._id }, { payPreference: "online" });
-  }
+  // Tell the staff this table chose online payment (best effort, not important if it fails)
+  if (!alreadyHadOne) await Session.updateOne({ _id: session._id }, { payPreference: "online" });
 
   const settings = await Settings.getSettings();
 
@@ -98,7 +128,30 @@ export const verifyRazorpayPayment = asyncHandler(async (req, res) => {
     throw new ApiError(400, "Payment verification failed. If money was deducted, please show this to the staff.");
   }
 
-  const result = await confirmOnlinePayment({ payment, razorpayPaymentId: paymentId, razorpaySignature: signature });
+  // The signature only proves the browser got a payment id. Ask Razorpay itself whether the
+  // money was really CAPTURED (an "authorized" payment can still expire and be refunded).
+  let remote;
+  try {
+    remote = await razorpay.payments.fetch(paymentId);
+  } catch (error) {
+    console.error("Razorpay payment fetch failed:", error?.error?.description || error.message);
+    throw new ApiError(502, "Could not confirm your payment yet. If money was deducted, it will be confirmed automatically in a minute.");
+  }
+
+  if (remote.order_id !== orderId || remote.currency !== "INR") {
+    throw new ApiError(400, "Payment verification failed. If money was deducted, please show this to the staff.");
+  }
+  if (remote.status !== "captured") {
+    // Not captured (yet). The webhook will settle the bill when Razorpay captures it.
+    return sendResponse(res, 200, { paid: false }, "Payment received, confirming your bill...");
+  }
+
+  const result = await confirmOnlinePayment({
+    payment,
+    razorpayPaymentId: paymentId,
+    razorpaySignature: signature,
+    paidPaise: remote.amount,
+  });
 
   if (result.outcome === "needsReview") {
     throw new ApiError(

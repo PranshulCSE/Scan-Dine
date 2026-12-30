@@ -20,23 +20,39 @@ const settingsSchema = new mongoose.Schema(
     priceIncludesGst: { type: Boolean, default: false },
 
     // ----- Payment rules -----
-    // true -> customer must pay online before the order is sent to the kitchen
+    // true -> the customer cannot choose "pay at the counter", only online payment is offered.
+    // (Only while Razorpay is set up on the server. The kitchen still receives orders right away.)
     payOnlineMandatory: { type: Boolean, default: false },
 
     // ----- Bill -----
     billPrefix: { type: String, default: "SD-", trim: true },
     currency: { type: String, default: "INR" },
+
+    // Marks THE one settings document. A unique index on it means two requests that arrive
+    // together on an empty database cannot create two documents.
+    singleton: { type: String, default: null },
   },
   { timestamps: true }
 );
 
 // Returns the single settings document. Creates it with defaults if missing.
+settingsSchema.index({ singleton: 1 }, { unique: true, partialFilterExpression: { singleton: { $type: "string" } } });
+
 settingsSchema.statics.getSettings = async function () {
-  let settings = await this.findOne();
-  if (!settings) {
-    settings = await this.create({});
+  const existing = await this.findOne();
+  if (existing) return existing;
+
+  try {
+    return await this.findOneAndUpdate(
+      { singleton: "main" },
+      { $setOnInsert: { singleton: "main" } },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+  } catch (error) {
+    // Another request created it a moment before us (duplicate key): just read it
+    if (error?.code === 11000) return this.findOne();
+    throw error;
   }
-  return settings;
 };
 
 export const Settings = mongoose.model("Settings", settingsSchema);

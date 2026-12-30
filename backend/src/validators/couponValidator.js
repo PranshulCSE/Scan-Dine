@@ -11,6 +11,14 @@ const expirySchema = z
     if (value === null) return null;
 
     const isPlainDate = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+
+    // "2027-02-31" does not exist. JavaScript would quietly turn it into 3 March, so we check
+    // that the day is a real calendar day.
+    if (isPlainDate && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "This date does not exist in the calendar" });
+      return z.NEVER;
+    }
+
     const date = isPlainDate ? new Date(`${value}T23:59:59.999+05:30`) : new Date(value);
 
     if (Number.isNaN(date.getTime())) {
@@ -49,7 +57,8 @@ export const createCouponSchema = z
     message: "A percentage coupon cannot be more than 100",
     path: ["value"],
   })
-  .refine((data) => !data.expiryDate || data.expiryDate > new Date(), {
+  // (an invalid date already has its own error above, so check only real dates here)
+  .refine((data) => !(data.expiryDate instanceof Date) || data.expiryDate > new Date(), {
     message: "Expiry date must be in the future",
     path: ["expiryDate"],
   });

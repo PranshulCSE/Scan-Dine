@@ -42,6 +42,13 @@ export const razorpayWebhook = asyncHandler(async (req, res) => {
     return res.status(200).json({ success: true, message: "Ignored" });
   }
 
+  // Only a CAPTURED rupee payment with an order id is real money for us.
+  // (Without the order id check, findOne({ razorpayOrderId: undefined }) could match counter payments.)
+  const hasOrderId = typeof entity.order_id === "string" && entity.order_id.length > 0;
+  if (!hasOrderId || typeof entity.id !== "string" || entity.currency !== "INR" || entity.status !== "captured") {
+    return res.status(200).json({ success: true, message: "Ignored" });
+  }
+
   // 3. Find our payment record by the Razorpay order id.
   //    Not found = a payment that is not ours (same Razorpay account used elsewhere): ignore it.
   const payment = await Payment.findOne({ razorpayOrderId: entity.order_id });
@@ -51,7 +58,17 @@ export const razorpayWebhook = asyncHandler(async (req, res) => {
 
   // 4. Mark the bill paid. If something unexpected throws, the error handler sends 500
   //    and Razorpay will retry later, which is exactly what we want.
-  await confirmOnlinePayment({ payment, razorpayPaymentId: entity.id, paidPaise: entity.amount });
+  try {
+    await confirmOnlinePayment({ payment, razorpayPaymentId: entity.id, paidPaise: entity.amount });
+  } catch (error) {
+    // 11000 = this Razorpay payment id is already saved. Nothing more to do, and answering
+    // with an error would make Razorpay retry the same webhook again and again.
+    if (error?.code === 11000) {
+      console.error("[webhook] duplicate payment id ignored:", entity.id);
+      return res.status(200).json({ success: true, message: "Duplicate, ignored" });
+    }
+    throw error;
+  }
 
   res.status(200).json({ success: true, message: "Processed" });
 });

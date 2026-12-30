@@ -6,7 +6,7 @@ import mongoose from "mongoose";
 import app from "./app.js";
 import { env } from "./config/env.js";
 import { connectDB } from "./config/db.js";
-import { initSocket } from "./socket/index.js";
+import { closeSocket, initSocket } from "./socket/index.js";
 
 const startServer = async () => {
   await connectDB();
@@ -24,7 +24,7 @@ const startServer = async () => {
   // the developer presses Ctrl+C (SIGINT), finish current requests first.
   let shuttingDown = false;
 
-  const shutdown = (signal) => {
+  const shutdown = async (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`${signal} received, shutting down...`);
@@ -36,7 +36,13 @@ const startServer = async () => {
     }, 10000);
     forceTimer.unref();
 
+    // Close the websockets first. Open websockets would keep httpServer.close() waiting
+    // until the 10 second safety net above kills the process with exit code 1.
+    await closeSocket();
+    httpServer.closeIdleConnections?.();
+
     // Stop accepting new connections, then close the database
+    // (the callback also runs when Socket.io already closed the server, so we ignore its error argument)
     httpServer.close(async () => {
       try {
         await mongoose.disconnect();

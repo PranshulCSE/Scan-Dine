@@ -26,6 +26,12 @@ export const protectAdmin = asyncHandler(async (req, res, next) => {
     throw new ApiError(401, "This account does not exist or is disabled");
   }
 
+  // The password was changed after this token was made: ask the person to log in again.
+  // (iat is in seconds, we allow 1 second of difference so a fresh login right after setting works)
+  if (admin.passwordChangedAt && decoded.iat * 1000 < admin.passwordChangedAt.getTime() - 1000) {
+    throw new ApiError(401, "Your password was changed. Please login again.");
+  }
+
   req.admin = admin;
   next();
 });

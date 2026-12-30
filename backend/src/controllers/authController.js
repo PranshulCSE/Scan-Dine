@@ -42,3 +42,23 @@ export const login = asyncHandler(async (req, res) => {
 export const getMe = asyncHandler(async (req, res) => {
   sendResponse(res, 200, { admin: publicAdmin(req.admin) });
 });
+
+// POST /api/admin/auth/change-password   Body: { currentPassword, newPassword }
+// All older login tokens stop working (see passwordChangedAt), so a stolen token dies too.
+export const changePassword = asyncHandler(async (req, res) => {
+  const { currentPassword, newPassword } = req.body;
+
+  const admin = await Admin.findById(req.admin._id).select("+passwordHash");
+  if (!(await admin.comparePassword(currentPassword))) {
+    throw new ApiError(400, "Your current password is not correct");
+  }
+  if (currentPassword === newPassword) {
+    throw new ApiError(400, "Please choose a password that is different from the old one");
+  }
+
+  await admin.setPassword(newPassword);
+  await admin.save();
+
+  // A new token for THIS device, so the person that changed the password stays logged in
+  sendResponse(res, 200, { token: signAdminToken(admin) }, "Password changed");
+});

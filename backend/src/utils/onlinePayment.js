@@ -13,7 +13,8 @@ import { settleSession } from "./payment.js";
 const flagForReview = async (payment, reason) => {
   await Payment.updateOne({ _id: payment._id }, { needsReview: true, note: reason });
 
-  const table = await Table.findById((await Session.findById(payment.session))?.table).select("tableNumber");
+  const session = await Session.findById(payment.session);
+  const table = session ? await Table.findById(session.table).select("tableNumber") : null;
   emitToAdmins("payment:needsReview", {
     paymentId: payment._id,
     sessionId: payment.session,
@@ -26,27 +27,62 @@ const flagForReview = async (payment, reason) => {
 
 // Returns { outcome, session } where outcome is one of:
 //   "paid"        this call marked the bill as paid
-//   "already"     this payment was already processed earlier (safe repeat)
+//   "already"     this exact payment was already processed earlier (safe repeat)
 //   "needsReview" money received, but staff must check it
 export const confirmOnlinePayment = async ({ payment, razorpayPaymentId, razorpaySignature = null, paidPaise = null }) => {
   // 1. Mark the payment record as successful, but only ONCE.
-  //    The condition "status: created" means a second call finds nothing to update.
-  const marked = await Payment.findOneAndUpdate(
-    { _id: payment._id, status: "created" },
+  //    "created" is a normal payment. "failed" is a payment we gave up on earlier (for example
+  //    the bill changed) but the customer paid it anyway: the money is real, so we still record it.
+  const before = await Payment.findOneAndUpdate(
+    { _id: payment._id, status: { $in: ["created", "failed"] } },
     { status: "success", razorpayPaymentId, razorpaySignature },
-    { new: true }
+    { new: false }
   );
 
-  if (!marked) {
+  if (!before) {
+    const current = await Payment.findById(payment._id);
     const session = await Session.findById(payment.session);
-    return { outcome: "already", session };
+
+    // The same payment arriving twice (phone + webhook) is fine
+    if (current?.razorpayPaymentId === razorpayPaymentId) return { outcome: "already", session };
+
+    // A DIFFERENT payment was captured for an order we already settled (customer paid twice).
+    // Never drop it silently: keep a record and tell the staff to refund it.
+    try {
+      const extra = await Payment.create({
+        session: payment.session,
+        mode: "razorpay",
+        amount: paidPaise !== null ? paidPaise / 100 : payment.amount,
+        status: "success",
+        razorpayPaymentId,
+        razorpaySignature,
+        needsReview: true,
+        note: "A second payment was received for the same bill. Please refund it.",
+      });
+      await flagForReview(extra, extra.note);
+    } catch (error) {
+      if (error?.code !== 11000) throw error; // 11000 = we already recorded this payment id
+    }
+    return { outcome: "needsReview", session };
   }
+
+  const wasGivenUp = before.status === "failed";
+  const marked = await Payment.findById(before._id);
 
   // 2. Can this money be applied to the bill?
   const session = await Session.findById(marked.session);
+  if (!session) {
+    await flagForReview(marked, "The table session for this payment no longer exists. Please check and refund if needed.");
+    return { outcome: "needsReview", session: null };
+  }
+
   const expectedPaise = Math.round(marked.amount * 100);
   const billPaise = Math.round(session.billSnapshot.total * 100);
 
+  if (wasGivenUp) {
+    await flagForReview(marked, "Paid on an older bill amount. The bill changed before this payment finished. Please refund or adjust.");
+    return { outcome: "needsReview", session };
+  }
   if (paidPaise !== null && paidPaise !== expectedPaise) {
     await flagForReview(marked, `Razorpay amount (${paidPaise / 100}) differs from the bill (${marked.amount})`);
     return { outcome: "needsReview", session };

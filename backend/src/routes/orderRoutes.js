@@ -2,7 +2,7 @@
 // Mounted at /api/orders in app.js
 
 import { Router } from "express";
-import rateLimit from "express-rate-limit";
+import { perTableLimiter } from "../middleware/customerLimiter.js";
 
 import { placeOrder, getMyOrder } from "../controllers/orderController.js";
 import { protectCustomer } from "../middleware/authCustomer.js";
@@ -11,14 +11,9 @@ import { placeOrderSchema } from "../validators/orderValidator.js";
 
 const router = Router();
 
-// One table should not be able to flood the kitchen: 30 orders per 15 minutes per IP
-const orderLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, message: "Too many orders in a short time. Please wait a moment." },
-});
+// One table should not be able to flood the kitchen: 30 orders per 15 minutes PER TABLE
+// (counted per table session, because the whole restaurant shares one WiFi / IP address)
+const orderLimiter = perTableLimiter({ max: 30, message: "Too many orders in a short time. Please wait a moment." });
 
 router.use(protectCustomer);
 

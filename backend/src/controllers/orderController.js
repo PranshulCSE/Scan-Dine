@@ -1,5 +1,6 @@
 // Customer APIs for placing and tracking orders.
 
+import mongoose from "mongoose";
 import { Order } from "../models/Order.js";
 import { Session } from "../models/Session.js";
 import { MenuItem } from "../models/MenuItem.js";
@@ -9,7 +10,7 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendResponse } from "../utils/sendResponse.js";
 import { round2 } from "../utils/money.js";
 import { Table } from "../models/Table.js";
-import { emitToAdmins } from "../socket/index.js";
+import { emitToAdmins, emitToSession } from "../socket/index.js";
 import { kitchenOrderView } from "./kitchenController.js";
 
 // The order data we send back to the customer (no phone numbers)
@@ -29,11 +30,20 @@ export const placeOrder = asyncHandler(async (req, res) => {
   const guest = req.customer;
   const { items, clientRequestId } = req.body;
 
-  // 1. Double-tap protection: if this exact request was already processed, return that order
-  if (clientRequestId) {
+  // Looks for an order made by this exact request earlier (double tap, or a retry).
+  // It counts only if the order is really LINKED to the session. An order that is being
+  // rolled back right now is linked no more, so it is never returned by mistake.
+  const findPlacedOrder = async () => {
+    if (!clientRequestId) return null;
     const existing = await Order.findOne({ session: session._id, clientRequestId });
-    if (existing) return sendResponse(res, 200, orderView(existing), "Order already placed");
-  }
+    if (!existing) return null;
+    const isLinked = await Session.exists({ _id: session._id, orders: existing._id });
+    return isLinked ? existing : null;
+  };
+
+  // 1. Double-tap protection: if this exact request was already processed, return that order
+  const alreadyPlaced = await findPlacedOrder();
+  if (alreadyPlaced) return sendResponse(res, 200, orderView(alreadyPlaced), "Order already placed");
 
   // 2. Orders are allowed only while the session is "active"
   if (session.status !== "active") {
@@ -80,10 +90,29 @@ export const placeOrder = asyncHandler(async (req, res) => {
 
   const orderTotal = round2(orderItems.reduce((sum, line) => sum + line.price * line.qty, 0));
 
-  // 5. Save the order
+  // 5. Save the order in 3 small steps. The order always becomes part of the session FIRST,
+  // so there can never be a cooked order that is missing from the bill:
+  //    a) link the order id to the session (only while the session is "active")
+  //    b) create the order itself
+  //    c) check once more that the bill was not requested in between
+  // billVersion goes up in (a) and (c). A bill that is being frozen at the same moment
+  // notices this and refuses to freeze with an outdated list of orders.
+  const orderId = new mongoose.Types.ObjectId();
+  const unlink = () => Session.updateOne({ _id: session._id }, { $pull: { orders: orderId } });
+
+  // a) If the customer's family member pressed "Request Bill" a moment ago, this fails,
+  //    and nothing was created yet.
+  const linked = await Session.findOneAndUpdate(
+    { _id: session._id, status: "active" },
+    { $push: { orders: orderId }, $inc: { billVersion: 1 } }
+  );
+  if (!linked) throw new ApiError(409, "The bill was just requested, so this order was not placed.");
+
+  // b)
   let order;
   try {
     order = await Order.create({
+      _id: orderId,
       session: session._id,
       table: session.table,
       placedBy: { name: guest.name, phone: guest.phone },
@@ -92,22 +121,20 @@ export const placeOrder = asyncHandler(async (req, res) => {
       clientRequestId: clientRequestId || null,
     });
   } catch (error) {
+    await unlink();
     // Two identical requests arrived at the same moment: the unique index stopped the second one.
     if (error.code === 11000 && clientRequestId) {
-      const existing = await Order.findOne({ session: session._id, clientRequestId });
+      const existing = await findPlacedOrder();
       if (existing) return sendResponse(res, 200, orderView(existing), "Order already placed");
+      throw new ApiError(409, "Your order is being placed. Please check My Table in a moment.");
     }
     throw error;
   }
 
-  // 6. Link the order to the session, but ONLY if the session is still "active".
-  // If the customer's family member pressed "Request Bill" a moment ago, this fails,
-  // and we cancel this order instead of adding it to a bill that is already frozen.
-  const linked = await Session.findOneAndUpdate(
-    { _id: session._id, status: "active" },
-    { $push: { orders: order._id } }
-  );
-  if (!linked) {
+  // c)
+  const stillOpen = await Session.findOneAndUpdate({ _id: session._id, status: "active" }, { $inc: { billVersion: 1 } });
+  if (!stillOpen) {
+    await unlink(); // unlink first, so a repeated request cannot find this order any more
     await Order.deleteOne({ _id: order._id });
     throw new ApiError(409, "The bill was just requested, so this order was not placed.");
   }
@@ -121,6 +148,9 @@ export const placeOrder = asyncHandler(async (req, res) => {
   } catch (error) {
     console.error("Could not notify kitchen:", error.message);
   }
+
+  // Other guests at the same table see the new order on their phones without refreshing
+  emitToSession(session._id, "order:placed", { orderId: order._id, placedBy: guest.name });
 
   sendResponse(res, 201, orderView(order), "Order placed! The kitchen has been notified.");
 });

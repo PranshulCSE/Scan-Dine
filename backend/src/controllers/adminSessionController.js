@@ -10,9 +10,9 @@ import { ApiError } from "../utils/ApiError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendResponse } from "../utils/sendResponse.js";
 import { round2 } from "../utils/money.js";
-import { freezeBill } from "../utils/billing.js";
+import { buildBill, freezeBill } from "../utils/billing.js";
 import { settleSession } from "../utils/payment.js";
-import { emitToAdmins, emitToSession } from "../socket/index.js";
+import { disconnectSessionLater, emitToAdmins, emitToSession } from "../socket/index.js";
 
 // A table that asked for the bill and is still unpaid after this many minutes gets a red alert
 const OVERDUE_MINUTES = 30;
@@ -33,9 +33,14 @@ export const getSessions = asyncHandler(async (req, res) => {
   const key = Object.hasOwn(FILTERS, req.query.status) ? req.query.status : "unpaid";
 
   // Unpaid: oldest first (they wait the longest). Others: newest first.
+  // ?limit= (default 100, max 200) and ?page= (starts at 1) for long lists like paid / walkout
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 200);
+  const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+
   const sessions = await Session.find({ ...FILTERS[key] })
     .sort(key === "unpaid" ? { createdAt: 1 } : { updatedAt: -1 })
-    .limit(100)
+    .skip((page - 1) * limit)
+    .limit(limit)
     .lean();
 
   const sessionIds = sessions.map((session) => session._id);
@@ -56,6 +61,9 @@ export const getSessions = asyncHandler(async (req, res) => {
     const row = totalsById.get(String(session._id));
     const subtotal = row ? round2(row.subtotal) : 0;
     const billTotal = session.billSnapshot?.total || 0;
+    // A running table shows the running subtotal. A frozen or paid bill shows its saved total
+    // (even when that is 0 because of a 100% coupon). A walkout shows what was left unpaid.
+    const amountDue = session.status === "active" ? subtotal : session.status === "closed" ? session.unpaidAmount || 0 : billTotal;
     const waiting = minutesSince(session.billRequestedAt);
 
     return {
@@ -68,8 +76,8 @@ export const getSessions = asyncHandler(async (req, res) => {
       customers: session.customers.map((customer) => ({ name: customer.name, phone: customer.phone })),
       orderCount: row ? row.orderCount : 0,
       subtotal,
-      // the frozen bill total if there is one, otherwise the running subtotal
-      amountDue: billTotal > 0 ? billTotal : subtotal,
+      amountDue,
+      unpaidAmount: session.unpaidAmount || 0,
       startedAt: session.createdAt,
       billRequestedAt: session.billRequestedAt,
       minutesSinceBillRequested: waiting,
@@ -112,6 +120,7 @@ export const getSessionDetail = asyncHandler(async (req, res) => {
 // Staff took the money at the counter. Works for tables that already requested the bill,
 // and also for tables that did not (the bill is created on the spot).
 export const markPaid = asyncHandler(async (req, res) => {
+  let couponProblem = null;
   let session = await Session.findById(req.params.id);
   if (!session) throw new ApiError(404, "Session not found");
 
@@ -122,6 +131,12 @@ export const markPaid = asyncHandler(async (req, res) => {
   if (session.status === "active") {
     const frozen = await freezeBill(session);
     session = frozen.session;
+    couponProblem = frozen.couponProblem;
+  }
+
+  // Every order was cancelled: there is no money to take. Close the table instead.
+  if (session.billSnapshot.subtotal <= 0) {
+    throw new ApiError(400, "There is nothing to pay on this bill (all orders are cancelled). Close the table instead.");
   }
 
   const result = await settleSession({ session, mode: req.body.mode, receivedBy: req.admin._id });
@@ -132,7 +147,7 @@ export const markPaid = asyncHandler(async (req, res) => {
   sendResponse(
     res,
     200,
-    { billNumber: result.session.billNumber, total: result.session.billSnapshot.total, mode: req.body.mode },
+    { billNumber: result.session.billNumber, total: result.session.billSnapshot.total, mode: req.body.mode, couponProblem },
     `Payment received. Bill ${result.session.billNumber || ""}`.trim()
   );
 });
@@ -150,10 +165,16 @@ export const closeSession = asyncHandler(async (req, res) => {
     throw new ApiError(409, session.status === "paid" ? "This bill is already paid." : "This session is already closed.");
   }
 
-  const orders = await Order.find({ _id: { $in: session.orders } }).select("orderTotal status").lean();
-  const unpaidAmount = round2(
-    orders.filter((order) => order.status !== "cancelled").reduce((sum, order) => sum + order.orderTotal, 0)
-  );
+  // How much was really left unpaid: the amount the guests would have paid (after coupon and GST),
+  // the same number the table list shows. A frozen bill already has it saved.
+  // For a running table we calculate it now.
+  let unpaidAmount = 0;
+  if (session.status === "bill_requested") {
+    unpaidAmount = round2(session.billSnapshot.total);
+  } else {
+    const { bill, chargeableCount } = await buildBill(session);
+    unpaidAmount = chargeableCount > 0 ? bill.total : 0;
+  }
 
   if (unpaidAmount > 0) {
     if (!req.body.force) {
@@ -168,7 +189,8 @@ export const closeSession = asyncHandler(async (req, res) => {
   }
 
   const closed = await Session.findOneAndUpdate(
-    { _id: session._id, status: session.status, paymentStatus: "unpaid" },
+    // billVersion: if an order was added or cancelled while we were calculating, do not close
+    { _id: session._id, status: session.status, paymentStatus: "unpaid", billVersion: session.billVersion ?? 0 },
     {
       status: "closed",
       closedAt: new Date(),
@@ -187,6 +209,7 @@ export const closeSession = asyncHandler(async (req, res) => {
   if (table) emitToAdmins("table:statusChanged", { tableId: table._id, tableNumber: table.tableNumber, status: "free" });
 
   emitToSession(closed._id, "session:statusChanged", { status: "closed" });
+  disconnectSessionLater(closed._id);
 
   sendResponse(res, 200, { status: closed.status, unpaidAmount }, unpaidAmount > 0 ? "Table closed (recorded as unpaid)" : "Table closed");
 });

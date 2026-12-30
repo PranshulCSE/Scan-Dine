@@ -97,6 +97,9 @@ export const getSummary = asyncHandler(async (req, res) => {
   }
 
   // ----- Busy hours: how many orders came in each hour of the day (IST) -----
+  // Busy hours count each order in the hour it was PLACED (Indian time), for the bills paid in
+  // the chosen dates. An order placed at 11:50 pm and paid at 12:15 am therefore shows under 11 pm
+  // of the day the bill was paid. For a restaurant that closes before midnight this never matters.
   const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, orders: 0 }));
   for (const order of orders) hourly[istHour(order.createdAt)].orders += 1;
 
@@ -114,7 +117,10 @@ export const getSummary = asyncHandler(async (req, res) => {
 // GET /api/admin/analytics/top-items?from=&to=&limit=10&sortBy=qty|revenue
 export const getTopItems = asyncHandler(async (req, res) => {
   const range = parseDateRange(req.query);
-  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 50);
+  // ?limit=0 means "nothing", which makes no sense, so values are clamped to 1..50.
+  // Only a missing or non-numeric value falls back to 10.
+  const requestedLimit = parseInt(req.query.limit, 10);
+  const limit = Number.isFinite(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 50) : 10;
   const sortBy = req.query.sortBy === "revenue" ? "revenue" : "qty";
 
   const sessions = await getPaidSessions(range);

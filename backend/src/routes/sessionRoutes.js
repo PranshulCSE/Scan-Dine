@@ -20,11 +20,11 @@ import { startSessionSchema, applyCouponSchema } from "../validators/sessionVali
 
 const router = Router();
 
-// Limit on starting sessions. We keep it generous (60 per 15 minutes per IP),
-// because many customers can share the restaurant's WiFi, which means one IP address.
+// Limit on starting sessions. The customer has no token yet, so we can only count per IP address.
+// Many customers share the restaurant's WiFi (one IP address), so the limit is generous.
 const startLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 60,
+  max: 300,
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, message: "Too many requests. Please try again in a few minutes." },
