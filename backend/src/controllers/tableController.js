@@ -30,12 +30,11 @@ export const deleteTable = asyncHandler(async (req, res) => {
   const table = await Table.findById(req.params.id);
   if (!table) throw new ApiError(404, "Table not found");
 
-  // Never delete a table while customers are sitting there
-  if (table.status !== "free") {
-    throw new ApiError(400, "This table is in use right now. Close its session first.");
-  }
+  // Atomic: the table is deleted ONLY if it is still free and has no session. A guest who claims it
+  // at the same moment makes this match nothing, so a live session never points to a deleted table.
+  const deleted = await Table.findOneAndDelete({ _id: req.params.id, status: "free", currentSession: null });
+  if (!deleted) throw new ApiError(400, "This table is in use right now. Close its session first.");
 
-  await table.deleteOne();
   sendResponse(res, 200, null, "Table deleted");
 });
 
@@ -95,10 +94,12 @@ export const downloadAllQrPdf = asyncHandler(async (req, res) => {
     if (index > 0) doc.addPage();
 
     doc.font("Helvetica-Bold").fontSize(26).fillColor("#111111");
-    doc.text(toPdfText(settings.restaurantName), margin, 90, { width: contentWidth, align: "center" });
+    // A very long name is cut so it cannot run into the table number below
+    doc.text(toPdfText(settings.restaurantName).slice(0, 60), margin, 90, { width: contentWidth, align: "center" });
 
     doc.font("Helvetica-Bold").fontSize(64).fillColor("#c2410c");
-    doc.text(`Table ${table.tableNumber}`, margin, 150, { width: contentWidth, align: "center" });
+    // Placed under the restaurant name (it may wrap to two lines), never on top of it
+    doc.text(`Table ${table.tableNumber}`, margin, Math.max(150, doc.y + 12), { width: contentWidth, align: "center" });
 
     doc.image(qrImages[index], (pageWidth - qrSize) / 2, 260, { width: qrSize });
 

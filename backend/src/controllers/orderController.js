@@ -43,7 +43,13 @@ export const placeOrder = asyncHandler(async (req, res) => {
 
   // 1. Double-tap protection: if this exact request was already processed, return that order
   const alreadyPlaced = await findPlacedOrder();
-  if (alreadyPlaced) return sendResponse(res, 200, orderView(alreadyPlaced), "Order already placed");
+  if (alreadyPlaced) {
+    // The first copy may still be rolled back if the bill was requested meanwhile. So we say "placed"
+    // only while the table is open; otherwise the guest is asked to check My Table.
+    const stillOpen = await Session.exists({ _id: session._id, status: "active" });
+    if (!stillOpen) throw new ApiError(409, "The bill has been requested. Please check My Table.");
+    return sendResponse(res, 200, orderView(alreadyPlaced), "Order already placed");
+  }
 
   // 2. Orders are allowed only while the session is "active"
   if (session.status !== "active") {
@@ -53,6 +59,14 @@ export const placeOrder = asyncHandler(async (req, res) => {
         ? "The bill has been requested. Cancel the bill request if you want to order more."
         : "This table session is finished. Please scan the QR code again."
     );
+  }
+
+  // The same dish on several lines still counts as one dish: max 20 in total per order
+  const qtyByDish = new Map();
+  for (const line of items) {
+    const qty = (qtyByDish.get(line.menuItemId) || 0) + line.qty;
+    if (qty > 20) throw new ApiError(400, "Maximum 20 of one item per order. Please lower the quantity.");
+    qtyByDish.set(line.menuItemId, qty);
   }
 
   // 3. Load the dishes from the database (we trust the database, not the phone)

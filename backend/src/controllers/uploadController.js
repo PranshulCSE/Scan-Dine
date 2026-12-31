@@ -23,6 +23,7 @@ export const uploadMenuImage = asyncHandler(async (req, res) => {
         resource_type: "image",
         // Shrink big photos so the menu loads fast on mobile data
         transformation: [{ width: 800, height: 800, crop: "limit", quality: "auto", fetch_format: "auto" }],
+        timeout: 60000, // give up after 60 seconds instead of waiting forever
       },
       (error, result) => (error ? reject(error) : resolve(result.secure_url))
     );
