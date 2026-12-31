@@ -24,7 +24,8 @@ export const getCoupons = asyncHandler(async (req, res) => {
 // POST /api/admin/coupons
 export const createCoupon = asyncHandler(async (req, res) => {
   // A duplicate code is rejected by the unique index (the error handler sends 409)
-  const coupon = await Coupon.create(req.body);
+  // A flat coupon has no maximum discount (same rule as updateCoupon)
+  const coupon = await Coupon.create(req.body.type === "flat" ? { ...req.body, maxDiscount: null } : req.body);
   sendResponse(res, 201, couponView(coupon), "Coupon created");
 });
 

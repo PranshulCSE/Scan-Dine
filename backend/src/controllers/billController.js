@@ -66,6 +66,7 @@ export const getBill = asyncHandler(async (req, res) => {
 const saveCoupon = async (session, coupon, phone) => {
   const update = { couponCode: coupon ? coupon.code : null, couponPhone: coupon ? phone : null };
   let bill = null;
+  const oldTotal = session.billSnapshot?.total ?? null;
 
   if (session.status === "bill_requested") {
     // keep the GST rule that was saved when the bill was requested
@@ -75,18 +76,16 @@ const saveCoupon = async (session, coupon, phone) => {
     update.billSnapshot = bill;
   }
 
-  // "status" and "billVersion" make sure nothing changed while we were calculating
-  const filter = { _id: session._id, status: session.status, paymentStatus: "unpaid" };
-  if (bill) {
-    filter.billVersion = session.billVersion ?? 0;
-    update.$inc = { billVersion: 1 };
-  }
+  // billVersion is checked on EVERY coupon change (active tables too), so a change made at the
+  // same moment by another request is never silently overwritten
+  const filter = { _id: session._id, status: session.status, paymentStatus: "unpaid", billVersion: session.billVersion ?? 0 };
+  update.$inc = { billVersion: 1 };
   const updated = await Session.findOneAndUpdate(filter, update, { new: true });
   if (!updated) throw new ApiError(409, "Your table changed just now. Please refresh and try again.");
 
   if (bill) {
-    // The amount changed, so an open online payment for the old amount is no longer valid
-    await supersedeOpenOnlinePayments(session._id);
+    // Only a real change of the amount makes an open online payment invalid
+    if (oldTotal !== bill.total) await supersedeOpenOnlinePayments(session._id, bill.total);
 
     const table = await Table.findById(session.table).select("tableNumber");
     emitToSession(session._id, "bill:updated", { billSnapshot: bill, couponCode: updated.couponCode });
@@ -113,7 +112,8 @@ export const applyCoupon = asyncHandler(async (req, res) => {
   const fresh = await Session.findById(session._id);
   const { bill } = fresh.status === "active" ? await buildBill(fresh) : { bill: fresh.billSnapshot };
 
-  sendResponse(res, 200, { couponCode: coupon.code, bill }, `Coupon ${coupon.code} applied. You save ₹${bill.discount}!`);
+  // Use the code that was really saved on the session
+  sendResponse(res, 200, { couponCode: fresh.couponCode, bill }, `Coupon ${fresh.couponCode} applied. You save ₹${bill.discount}!`);
 });
 
 // DELETE /api/sessions/me/coupon

@@ -38,8 +38,14 @@ const sendBillPdf = async (req, res, session) => {
     res.destroy(error);
   });
   doc.pipe(res);
-  renderBillPdf(doc, data);
-  doc.end();
+  // Headers are already sent here, so the JSON error handler cannot be used any more: log and cut the stream
+  try {
+    renderBillPdf(doc, data);
+    doc.end();
+  } catch (error) {
+    console.error("[ebill] could not draw the PDF:", error.message);
+    res.destroy(error);
+  }
 };
 
 // GET /api/sessions/me/bill/pdf

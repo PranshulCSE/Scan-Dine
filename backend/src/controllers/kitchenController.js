@@ -46,7 +46,8 @@ export const getOrders = asyncHandler(async (req, res) => {
 
   // Live orders: oldest first, because the kitchen should cook in the order they came.
   // History (served / cancelled): NEWEST first, otherwise the 200 oldest orders ever would show.
-  const isHistory = statuses.every((status) => ["served", "cancelled"].includes(status));
+  // If ANY requested status is history, show newest first (mixing live and history used to return the oldest)
+  const isHistory = statuses.some((status) => ["served", "cancelled"].includes(status));
   const orders = await Order.find({ status: { $in: statuses } })
     .sort({ createdAt: isHistory ? -1 : 1 })
     .limit(200)
@@ -83,6 +84,19 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
     }
   }
 
+  // A cancel first bumps the session's billVersion, but ONLY while the table is still open.
+  // A bill being paid or frozen at this moment sees the new version and refuses to save an old total.
+  // (Doing it before the order update closes the window where a bill could be saved without it.)
+  if (newStatus === "cancelled") {
+    const bumped = await Session.updateOne(
+      { _id: order.session, status: { $in: ["active", "bill_requested"] } },
+      { $inc: { billVersion: 1 } }
+    );
+    if (bumped.matchedCount === 0) {
+      throw new ApiError(409, "This table has already paid or been closed, so its orders can no longer be cancelled.");
+    }
+  }
+
   // Update only if the status is still what we just read. If another staff member
   // changed it a moment ago, this does nothing instead of overwriting their change.
   const updated = await Order.findOneAndUpdate(
@@ -101,12 +115,8 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
   emitToSession(updated.session, "order:statusChanged", { orderId: updated._id, status: updated.status });
   emitToAdmins("order:statusChanged", view);
 
-  // A cancelled order must not stay in a bill. billVersion goes up so that a bill being
-  // frozen at this very moment notices the change, then a frozen bill is recalculated.
-  if (newStatus === "cancelled") {
-    await Session.updateOne({ _id: updated.session }, { $inc: { billVersion: 1 } });
-    await refreshFrozenBill(updated.session);
-  }
+  // A cancelled order must not stay in a bill: recalculate the frozen bill (if there is one)
+  if (newStatus === "cancelled") await refreshFrozenBill(updated.session);
 
   sendResponse(res, 200, view, `Order marked as ${newStatus}`);
 });

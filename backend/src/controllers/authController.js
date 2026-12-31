@@ -5,6 +5,7 @@ import { ApiError } from "../utils/ApiError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendResponse } from "../utils/sendResponse.js";
 import { signAdminToken } from "../utils/token.js";
+import { disconnectAdmin } from "../socket/index.js";
 
 // Only these fields are sent to the frontend (never the password hash)
 const publicAdmin = (admin) => ({
@@ -49,6 +50,7 @@ export const changePassword = asyncHandler(async (req, res) => {
   const { currentPassword, newPassword } = req.body;
 
   const admin = await Admin.findById(req.admin._id).select("+passwordHash");
+  if (!admin) throw new ApiError(401, "Please login again.");
   if (!(await admin.comparePassword(currentPassword))) {
     throw new ApiError(400, "Your current password is not correct");
   }
@@ -58,6 +60,8 @@ export const changePassword = asyncHandler(async (req, res) => {
 
   await admin.setPassword(newPassword);
   await admin.save();
+  // Live dashboard connections that still use the old password's tokens are closed
+  await disconnectAdmin(admin._id, { onlyTokensBefore: Date.now() });
 
   // A new token for THIS device, so the person that changed the password stays logged in
   sendResponse(res, 200, { token: signAdminToken(admin) }, "Password changed");
