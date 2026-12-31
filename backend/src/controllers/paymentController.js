@@ -17,14 +17,17 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendResponse } from "../utils/sendResponse.js";
 import { isValidCheckoutSignature } from "../utils/razorpaySignature.js";
 import { confirmOnlinePayment } from "../utils/onlinePayment.js";
+import { Table } from "../models/Table.js";
+import { emitToAdmins } from "../socket/index.js";
 
 const requireRazorpay = () => {
   if (!isRazorpayConfigured) throw new ApiError(503, "Online payment is not available right now. Please pay at the counter.");
 };
 
-// How long a half-made payment record (no Razorpay order id yet) is trusted. After this we
-// assume the server crashed while creating it and replace it.
-const STALE_PLACEHOLDER_MS = 30 * 1000;
+// How long a half-made payment record (no Razorpay order id yet) is trusted. Razorpay answers in well
+// under a second, so 90 seconds means the first request really crashed. Shorter times could delete a
+// record whose Razorpay order is still being created, and cause a duplicate order.
+const STALE_PLACEHOLDER_MS = 90 * 1000;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -37,7 +40,8 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const getOrCreatePayment = async (session, total, amountPaise) => {
   const openFilter = { session: session._id, mode: "razorpay", status: "created", amount: total };
 
-  for (let attempt = 0; attempt < 8; attempt += 1) {
+  // Up to about 8 seconds (20 x 400 ms) for a slow Razorpay answer to the first tap
+  for (let attempt = 0; attempt < 20; attempt += 1) {
     const existing = await Payment.findOne(openFilter);
 
     if (existing?.razorpayOrderId) return existing;
@@ -60,6 +64,18 @@ const getOrCreatePayment = async (session, total, amountPaise) => {
       throw error;
     }
 
+    // Re-check the bill right before calling Razorpay: it may have been changed or paid meanwhile
+    const current = await Session.findById(session._id).select("status paymentStatus billSnapshot.total");
+    const stillSame =
+      current &&
+      current.status === "bill_requested" &&
+      current.paymentStatus === "unpaid" &&
+      Math.abs(current.billSnapshot.total - total) < 0.005;
+    if (!stillSame) {
+      await Payment.deleteOne({ _id: placeholder._id, razorpayOrderId: null });
+      throw new ApiError(409, "Your bill changed just now. Please refresh and try again.");
+    }
+
     try {
       const order = await razorpay.orders.create({
         amount: amountPaise,
@@ -67,10 +83,16 @@ const getOrCreatePayment = async (session, total, amountPaise) => {
         receipt: `sd_${session._id}`,
         notes: { sessionId: String(session._id) },
       });
+      // Save the order id only if our placeholder still exists (it may have been removed as stale)
+      const saved = await Payment.updateOne({ _id: placeholder._id, razorpayOrderId: null }, { razorpayOrderId: order.id });
+      if (saved.matchedCount === 0) {
+        console.error("[payment] placeholder removed while Razorpay answered. Orphan order:", order.id);
+        throw new ApiError(409, "Your payment is being prepared. Please try again in a moment.");
+      }
       placeholder.razorpayOrderId = order.id;
-      await placeholder.save();
       return placeholder;
     } catch (error) {
+      if (error instanceof ApiError) throw error;
       await Payment.deleteOne({ _id: placeholder._id, razorpayOrderId: null }); // free the slot for a retry
       console.error("Razorpay order creation failed:", error?.error?.description || error.message);
       throw new ApiError(502, "Could not start the online payment. Please try again or pay at the counter.");
@@ -95,12 +117,30 @@ export const createRazorpayOrder = asyncHandler(async (req, res) => {
 
   const amountPaise = Math.round(total * 100); // Razorpay works in paise (Rs.1 = 100 paise)
 
-  // Reuses the order if the customer already opened checkout for this same amount
-  const alreadyHadOne = await Payment.exists({ session: session._id, mode: "razorpay", status: "created", amount: total, razorpayOrderId: { $ne: null } });
+  // Reuses the open order of this same amount if the customer already opened checkout
   const payment = await getOrCreatePayment(session, total, amountPaise);
 
-  // Tell the staff this table chose online payment (best effort, not important if it fails)
-  if (!alreadyHadOne) await Session.updateOne({ _id: session._id }, { payPreference: "online" });
+  // Tell the staff this table chose ONLINE payment. Only while the frozen bill is still the same
+  // amount, and the staff are told only when it really changed (it was not "online" before).
+  const switched = await Session.findOneAndUpdate(
+    {
+      _id: session._id,
+      status: "bill_requested",
+      paymentStatus: "unpaid",
+      "billSnapshot.total": total,
+      payPreference: { $ne: "online" },
+    },
+    { payPreference: "online" },
+    { new: true }
+  );
+  if (switched) {
+    const table = await Table.findById(switched.table).select("tableNumber");
+    emitToAdmins("payment:onlineRequested", {
+      sessionId: switched._id,
+      tableNumber: table ? table.tableNumber : null,
+      total,
+    });
+  }
 
   const settings = await Settings.getSettings();
 
@@ -161,6 +201,7 @@ export const verifyRazorpayPayment = asyncHandler(async (req, res) => {
   }
 
   const session = result.session;
+  if (!session) throw new ApiError(404, "The table session for this payment no longer exists.");
   sendResponse(
     res,
     200,

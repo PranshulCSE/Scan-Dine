@@ -65,7 +65,8 @@ export const getPublicSettings = asyncHandler(async (req, res) => {
     gstEnabled: s.gstEnabled,
     gstPercent: s.gstPercent,
     priceIncludesGst: s.priceIncludesGst,
-    payOnlineMandatory: s.payOnlineMandatory,
+    // Only true while online payment can really work (otherwise the guest would have no way to pay)
+    payOnlineMandatory: Boolean(s.payOnlineMandatory && isRazorpayConfigured),
     // The app shows the "Pay Online" button only when this is true
     onlinePaymentsEnabled: isRazorpayConfigured,
     currency: s.currency,

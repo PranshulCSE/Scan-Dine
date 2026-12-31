@@ -43,6 +43,11 @@ export const createMenuItem = asyncHandler(async (req, res) => {
   await ensureCategoryExists(req.body.category);
 
   const item = await MenuItem.create(req.body);
+  // The category may have been deleted while we were saving: undo, so no dish points to nothing
+  if (!(await Category.exists({ _id: item.category }))) {
+    await item.deleteOne();
+    throw new ApiError(400, "Selected category does not exist");
+  }
   sendResponse(res, 201, item, "Menu item created");
 });
 
@@ -50,16 +55,22 @@ export const createMenuItem = asyncHandler(async (req, res) => {
 export const updateMenuItem = asyncHandler(async (req, res) => {
   if (req.body.category) await ensureCategoryExists(req.body.category);
 
-  // The old photo is needed to clean it up when it gets replaced or removed
-  const old = await MenuItem.findById(req.params.id).select("image").lean();
+  // The old photo and category are needed to clean up / undo if something changed in between
+  const old = await MenuItem.findById(req.params.id).select("image category").lean();
 
-  const item = await MenuItem.findByIdAndUpdate(req.params.id, req.body, {
-    new: true,
-    runValidators: true,
-  });
+  const item = await MenuItem.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true });
   if (!item) throw new ApiError(404, "Menu item not found");
 
-  if (old?.image && old.image !== item.image) await deleteCloudinaryImage(old.image);
+  // The category may have been deleted while we were saving: put the old category back
+  if (!(await Category.exists({ _id: item.category }))) {
+    if (old) await MenuItem.updateOne({ _id: item._id }, { category: old.category });
+    throw new ApiError(400, "Selected category does not exist");
+  }
+
+  // Delete the old photo only if no dish still uses it (two edits can swap photos at the same moment)
+  if (old?.image && old.image !== item.image && !(await MenuItem.exists({ image: old.image }))) {
+    await deleteCloudinaryImage(old.image);
+  }
 
   sendResponse(res, 200, item, "Menu item updated");
 });

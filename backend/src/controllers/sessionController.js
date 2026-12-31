@@ -29,8 +29,16 @@ const findOrCreateOpenSession = async (tableId) => {
 
     if (table.currentSession) {
       const existing = await Session.findById(table.currentSession);
-      if (existing && OPEN_STATUSES.includes(existing.status)) {
+      // A running session that nobody ever joined for over a minute is a leftover of a crash
+      const isLeftover = existing && existing.customers.length === 0 && Date.now() - existing.createdAt.getTime() > 60 * 1000;
+      if (existing && OPEN_STATUSES.includes(existing.status) && !isLeftover) {
         return existing; // someone is already sitting here, join them
+      }
+      if (isLeftover) {
+        await Session.updateOne(
+          { _id: existing._id, status: "active", customers: { $size: 0 } },
+          { status: "closed", closedAt: new Date(), closeNote: "Abandoned: nobody joined" }
+        );
       }
 
       // The old session is finished (paid/closed) but the table was not released.
