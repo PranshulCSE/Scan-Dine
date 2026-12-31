@@ -5,6 +5,11 @@ import { z } from "zod";
 // The admin picks an expiry DATE (like 2026-12-31). The coupon should work
 // during that whole day, so we store it as 11:59:59 PM Indian time of that day.
 // An empty value means "never expires".
+const isRealDay = (day) => {
+  const parsed = new Date(`${day}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
+};
+
 const expirySchema = z
   .union([z.null(), z.literal("").transform(() => null), z.string().trim(), z.date()])
   .transform((value, ctx) => {
@@ -12,9 +17,15 @@ const expirySchema = z
 
     const isPlainDate = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 
+    // ISO datetimes ("2027-02-31T00:00:00Z") are checked on their calendar part too
+    if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value) && !isRealDay(value.slice(0, 10))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "This date does not exist in the calendar" });
+      return z.NEVER;
+    }
+
     // "2027-02-31" does not exist. JavaScript would quietly turn it into 3 March, so we check
     // that the day is a real calendar day.
-    if (isPlainDate && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value) {
+    if (isPlainDate && !isRealDay(value)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "This date does not exist in the calendar" });
       return z.NEVER;
     }

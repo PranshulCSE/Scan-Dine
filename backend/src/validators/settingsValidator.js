@@ -22,7 +22,12 @@ export const updateSettingsSchema = z
 
     payOnlineMandatory: z.boolean(),
 
-    billPrefix: z.string().trim().min(1, "Bill prefix is required").max(10),
+    billPrefix: z
+      .string()
+      .trim()
+      .min(1, "Bill prefix is required")
+      .max(10)
+      .regex(/^[A-Za-z0-9_-]+$/, "Bill prefix can only use letters, numbers, - and _"),
   })
   .partial()
   .refine((data) => Object.keys(data).length > 0, { message: "Send at least one field to update" });

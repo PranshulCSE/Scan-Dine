@@ -10,7 +10,8 @@ export const loginSchema = z.object({
 const newPassword = z
   .string({ required_error: "New password is required" })
   .min(8, "Password must be at least 8 characters")
-  .max(72, "Password can be at most 72 characters"); // bcrypt only reads the first 72 characters
+  // bcrypt reads only the first 72 BYTES (emoji and accents use several bytes), so count bytes
+  .refine((value) => Buffer.byteLength(value, "utf8") <= 72, "Password is too long (max 72 bytes)");
 
 export const changePasswordSchema = z.object({
   currentPassword: z.string({ required_error: "Current password is required" }).min(1, "Current password is required"),
