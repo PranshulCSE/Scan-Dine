@@ -31,6 +31,7 @@ const startServer = async () => {
 
     // Safety net: force exit if something hangs (e.g. open websockets)
     const forceTimer = setTimeout(() => {
+      httpServer.closeAllConnections?.();
       console.error("Shutdown took too long, forcing exit");
       process.exit(1);
     }, 10000);
@@ -38,8 +39,9 @@ const startServer = async () => {
 
     // Close the websockets first. Open websockets would keep httpServer.close() waiting
     // until the 10 second safety net above kills the process with exit code 1.
-    await closeSocket();
+    // Idle keep-alive connections first, otherwise the server close below waits for them
     httpServer.closeIdleConnections?.();
+    await closeSocket();
 
     // Stop accepting new connections, then close the database
     // (the callback also runs when Socket.io already closed the server, so we ignore its error argument)

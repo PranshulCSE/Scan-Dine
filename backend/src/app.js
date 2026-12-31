@@ -65,12 +65,13 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// A general limit to protect the API from spam (300 requests per 15 minutes per IP)
+// A general limit to protect the API from spam. Many guests share one restaurant WiFi (one IP),
+// so this is high; per-table limits protect the important routes (see customerLimiter.js).
 app.use(
   "/api",
   rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 300,
+    max: 3000,
     standardHeaders: true,
     legacyHeaders: false,
     message: { success: false, message: "Too many requests. Please try again later." },

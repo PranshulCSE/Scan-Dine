@@ -3,6 +3,11 @@
 import mongoose from "mongoose";
 import { env } from "./env.js";
 
+// Logs connection problems that happen AFTER startup (the app keeps running and Mongoose reconnects)
+mongoose.connection.on("error", (error) => console.error("[db] MongoDB error:", error.message));
+mongoose.connection.on("disconnected", () => console.warn("[db] MongoDB disconnected, trying to reconnect..."));
+mongoose.connection.on("reconnected", () => console.log("[db] MongoDB reconnected"));
+
 export const connectDB = async () => {
   try {
     await mongoose.connect(env.mongoUri);

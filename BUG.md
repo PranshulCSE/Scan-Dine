@@ -1,9 +1,13 @@
 # ScanDine Backend Bug & Issue Report
 
-Audit date: **2026-12-29**  
-Scope: Entire `backend/src/` codebase, `Dockerfile`, `docker-compose.yml`, `.env` configuration checks (no secrets printed), and a read-only MongoDB Atlas check (`scandine`, MongoDB `8.0.40-patch-1d3ae863dea`, `autoIndex: false`).
+Audit date: **2026-12-30**  
+Scope: Entire `backend/` codebase (`backend/src/`, `package.json`, `Dockerfile`, `docker-compose.yml`, `.env.example`).
 
-> **Note:** No source files were modified during this audit. All `.js` files passed `node --check`, `.env` is not tracked in git, and all read-only Atlas smoke tests returned expected statuses.
+> **Notes:**
+> - All `.js` files under `backend/src/` passed `node --check`.
+> - Pure in-memory Node verification was run for selected edge cases (`round2`, `couponValidator`, `cloudinaryImage`, `env.js` parsing, `bcryptjs` 72-byte behavior, `socket.io` `close()`, and `mongoose` `save()` on a deleted document).
+> - No source files were modified, and no database writes or network requests were performed. `backend/.env` was not read to avoid exposing secrets, and `npm audit` could not be run offline.
+> - Most items from the previous **2026-12-29** audit are already fixed in the current codebase (see [Already Fixed From Previous Audit](#already-fixed-from-previous-audit) at the bottom).
 
 ---
 
@@ -11,402 +15,416 @@ Scope: Entire `backend/src/` codebase, `Dockerfile`, `docker-compose.yml`, `.env
 
 | ID | Severity | Area | Short Summary | Status |
 |---|---|---|---|---|
-| [BUG-001](#bug-001-payment-unique-sparse-index-breaks-every-2nd-payment) | **Critical** | Payments / DB | `Payment.razorpayPaymentId` uses `unique: true, sparse: true` with `default: null` — breaks 2nd+ online and counter payments | [ ] Open |
-| [BUG-002](#bug-002-kitchen-can-cancel-orders-on-paid-or-closed-sessions) | **High** | Kitchen / Invoice | Kitchen can cancel orders after a session is `paid` or `closed`, breaking PDF invoice math and analytics | [ ] Open |
-| [BUG-003](#bug-003-freezebill-and-refreshfrozenbill-cancellation-races) | **High** | Billing | `freezeBill` only checks `orders.length`, allowing a cancelled order to be frozen and billed; concurrent cancels race in `refreshFrozenBill` | [ ] Open |
-| [BUG-004](#bug-004-closesession-walkout-mismatch-and-concurrent-order-race) | **High** | Sessions / Walkouts | `closeSession` computes `unpaidAmount` without discounts/GST and lacks an order lock, risking dropped concurrent orders | [ ] Open |
-| [BUG-005](#bug-005-getsessions-shows-wrong-amountdue-for-zero-total-frozen-bills) | **High** | Admin Sessions | `getSessions` shows full pre-discount subtotal when frozen `billTotal === 0`, and omits `unpaidAmount` on walkouts | [ ] Open |
-| [BUG-006](#bug-006-double-tap-race-in-createrazorpayorder) | **High** | Payments | Simultaneous `POST /api/payments/razorpay/create` calls create duplicate Razorpay orders and `Payment` docs | [ ] Open |
-| [BUG-007](#bug-007-razorpay-webhook-hardening-and-onlinepayment-edge-cases) | **High** | Payments / Webhooks | Unchecked `entity.order_id`, `currency`, `status`; duplicate captured payment dropped silently; missing `!session` guard; `11000` retry loop | [ ] Open |
-| [BUG-008](#bug-008-verifyrazorpaypayment-does-not-confirm-capture-status) | **Medium** | Payments | Checkout signature alone marks bills `paid` without checking `captured` vs `authorized` status | [ ] Open |
-| [BUG-009](#bug-009-frozen-bill-coupon-edits-do-not-notify-admins) | **Medium** | Billing / Realtime | Applying or removing a coupon on a `bill_requested` session does not emit `bill:updated` to `admins` or handle open Razorpay orders | [ ] Open |
-| [BUG-010](#bug-010-cancelbill-leaves-stale-paypreference) | **Medium** | Billing | `cancelBill` does not reset `payPreference` back to `null` | [ ] Open |
-| [BUG-011](#bug-011-zero-total-empty-bill-settlement-and-dropped-couponproblem) | **Medium** | Billing / Payments | `payAtCounter` and `markPaid` allow settling a bill with 0 chargeable orders; `markPaid` drops `couponProblem` warning | [ ] Open |
-| [BUG-012](#bug-012-coupon-limits-not-enforced-atomically-at-settlement) | **Medium** | Coupons | Concurrent payments can exceed both `usageLimit` and `perUserLimit` | [ ] Open |
-| [BUG-013](#bug-013-inconsistent-order-queries-sessionorders-vs-ordersession) | **Medium** | Orders / Billing | Crash between `Order.create` and `Session.findOneAndUpdate` leaves orphan orders that are cooked and shown but not billed/printed | [ ] Open |
-| [BUG-014](#bug-014-findorcreateopensession-missing-null-active-check-and-socket-event) | **Medium** | Sessions / Realtime | Missing `!table` guard, missing `isActive: true` claim filter, and no `table:statusChanged` (`occupied`) event to admins | [ ] Open |
-| [BUG-015](#bug-015-per-ip-rate-limits-will-throttle-shared-restaurant-wifi) | **Medium** | Rate Limiting | `orderLimiter` (30/15m) and `paymentLimiter` (60/15m) are keyed by IP, throttling legitimate diners sharing Wi-Fi | [ ] Open |
-| [BUG-016](#bug-016-settings-singleton-race-and-payonlinemandatory-drift) | **Medium** | Settings / Orders | Concurrent first calls to `getSettings()` can create duplicate docs; `payOnlineMandatory` comment mismatches code and can lock out guests | [ ] Open |
-| [BUG-017](#bug-017-graceful-shutdown-hangs-on-socketio-connections) | **Medium** | Server / Realtime | `shutdown()` calls `httpServer.close()` without `io.close()`, forcing a 10s hang and exit code `1` | [ ] Open |
-| [BUG-018](#bug-018-url-mime-type-and-query-operator-validation-gaps) | **Medium** | Security / Validation | `javascript:` URLs pass `image`/`logo`; `image/svg+xml` passes upload filter; raw `req.query.category` passed to `MenuItem.find` | [ ] Open |
-| [BUG-019](#bug-019-missing-adminstaff-management-and-password-change-apis) | **Medium** | Auth / Completeness | No APIs to create/disable `staff`/`kitchen` users, change passwords, or revoke tokens; hardcoded fallback `Admin@12345` in `env.js` | [ ] Open |
-| [BUG-020](#bug-020-razorpaysignature-accepts-trailing-non-hex-characters) | **Low** | Security / Payments | `Buffer.from(hex, "hex")` stops at non-hex chars, so `validSig + "ZZ"` and `validSig + "gg"` pass | [ ] Open |
-| [BUG-021](#bug-021-couponvalidator-accepts-impossible-calendar-dates) | **Low** | Validation / Coupons | `"2027-02-31"` silently rolls over to `2027-03-03` | [ ] Open |
-| [BUG-022](#bug-022-round2-floating-point-rounding-quirk) | **Low** | Billing / Money | `round2(35.855)` returns `35.85` instead of `35.86` | [ ] Open |
-| [BUG-023](#bug-023-docker-port-mismatch-atlas-override-and-node_env-override) | **Low** | Docker / Config | `PORT=5050` mismatches `5000:5000`; `MONGO_URI` override ignores Atlas; `env_file` overrides `NODE_ENV=production` | [ ] Open |
-| [BUG-024](#bug-024-missing-pagination-and-wrong-sort-on-historical-lists) | **Low** | Admin APIs | `kitchenController.getOrders` returns 200 *oldest* `served`/`cancelled` orders; `getSessions` capped at 100 without pagination | [ ] Open |
-| [BUG-025](#bug-025-pdf-formatting-sanitization-and-stream-error-handling) | **Low** | PDF | Long coupon labels can overlap total; generic `"Paid at counter"` label; QR PDF doesn't sanitize restaurant name; no `doc.on("error")` | [ ] Open |
-| [BUG-026](#bug-026-jwt-secret-strength-and-explicit-algorithm-checks) | **Low** | Security / Auth | No min length / placeholder check for `JWT_SECRET` in production; `jwt.verify` omits explicit `algorithms: ["HS256"]` | [ ] Open |
-| [BUG-027](#bug-027-duplicate-clientrequestid-race-during-order-rollback) | **Low** | Orders | A duplicate `clientRequestId` arriving while `deleteOne` runs after a failed link can return the about-to-be-deleted order | [ ] Open |
-| [BUG-028](#bug-028-phone-only-session-rejoin-and-persistent-customer-sockets) | **Low** | Sessions / Realtime | Re-join issues a guest token using only `{ qrToken, phone }`; customer sockets stay open after session closes/pays | [ ] Open |
-| [BUG-029](#bug-029-analytics-limit-fallback-and-cross-midnight-hourly-bucket) | **Low** | Analytics | `?limit=0` falls back to `10`; `hourly` groups orders by `order.createdAt` hour inside the `paidAt` date window | [ ] Open |
-| [BUG-030](#bug-030-missing-session-date-indexes-and-cloudinary-image-cleanup) | **Low** | DB / Storage | `sessions` lacks `{ status, paidAt }` and `{ status, closedAt }` indexes; old menu images stay orphaned in Cloudinary | [ ] Open |
-| [BUG-031](#bug-031-health-endpoint-rate-limited-and-single-cors-origin) | **Low** | Express Config | `/api/health` sits under the global rate limiter; `cors()` only allows a single `CLIENT_URL` string | [ ] Open |
-| [BUG-032](#bug-032-environment-readiness-testing-and-git-status-gaps) | **Low** | Ops / Testing | Razorpay keys empty, `CLIENT_URL` localhost, no automated tests, `multer` `1.4.5-lts.2` unaudited offline, uncommitted changes | [ ] Open |
+| [BUG-001](#bug-001-settlesession-has-no-billversion-or-total-guard) | **Major** | Payments / Billing | `settleSession()` updates without checking `billVersion` or `billSnapshot.total` (payment/bill mismatch race) | [ ] Open |
+| [BUG-002](#bug-002-global-api-rate-limit-blocks-shared-restaurant-wi-fi) | **Major** | Rate Limiting | Global `/api` limit (`300/15m` per IP) runs ahead of all routes, defeating `perTableLimiter` | [ ] Open |
+| [BUG-003](#bug-003-graceful-shutdown-still-hangs-10s-and-exits-with-code-1) | **Major** | Server / Realtime | `await closeSocket()` runs before `httpServer.closeIdleConnections?.()`, hanging on keep-alive sockets | [ ] Open |
+| [BUG-004](#bug-004-kitchen-order-cancellation-has-two-toctou-races) | **Major** | Kitchen / Billing | Order cancel checks `session.status` non-atomically and bumps `billVersion` *after* updating the order | [ ] Open |
+| [BUG-005](#bug-005-supersedeopenonlinepayments-race-and-missing-call-sites) | **Major** | Billing / Payments | `saveCoupon` kills new payments or no-op changes; `refreshFrozenBill` and `closeSession` never supersede open ones | [ ] Open |
+| [BUG-006](#bug-006-createrazorpayorder-stale-bill-and-30s-placeholder-race) | **Major** | Payments | `createRazorpayOrder()` can create orders for stale bills; 30s placeholder deletion causes duplicates/`DocumentNotFoundError` | [ ] Open |
+| [BUG-007](#bug-007-refreshfrozenbill-silently-drops-after-5-retries-and-hides-stripped-coupons) | **Major** | Billing / Realtime | Silently leaves a stale frozen bill after 5 failed retries; omits `couponProblem` when stripping an expired coupon | [ ] Open |
+| [BUG-008](#bug-008-coupon-peruserlimit-not-enforced-atomically-at-settlement) | **Major** | Coupons | Concurrent payments by the same phone can exceed `perUserLimit` | [ ] Open |
+| [BUG-009](#bug-009-duplicate-clientrequestid-can-return-200-for-a-rolled-back-order) | **Major** | Orders / Billing | Duplicate request between step (b) and (c) can return `200` right before the order is deleted; crash leaves unbilled item | [ ] Open |
+| [BUG-010](#bug-010-revoked-or-password-changed-admins-keep-live-websocket-access) | **Major** | Auth / Realtime | Socket auth skips `passwordChangedAt`; disabling/resetting an admin never disconnects live `admins` sockets | [ ] Open |
+| [BUG-011](#bug-011-getpublicsettings-can-lock-out-ui-payments-when-razorpay-is-disabled) | **Major** | Settings / Public API | Returns `payOnlineMandatory: true` even when `onlinePaymentsEnabled: false` | [ ] Open |
+| [BUG-012](#bug-012-last-owner-toctou-race-in-updateadminuser) | **Minor** | Admin Users / Concurrency | Two owners disabling/demoting each other simultaneously can leave zero active owners | [ ] Open |
+| [BUG-013](#bug-013-deletetable-toctou-race) | **Minor** | Tables / Concurrency | Checks `table.status !== "free"` then calls `deleteOne()` without an atomic filter | [ ] Open |
+| [BUG-014](#bug-014-category-delete-and-menu-item-createupdate-race) | **Minor** | Menu / Concurrency | Deleting a category while creating/updating an item can orphan the item's category reference | [ ] Open |
+| [BUG-015](#bug-015-resolvepayment-concurrent-overwrite-race) | **Minor** | Payments / Concurrency | Concurrent resolves read `needsReview: true` and overwrite each other's `note` | [ ] Open |
+| [BUG-016](#bug-016-savecoupon-misses-billversion-on-active-sessions-and-returns-stale-code) | **Minor** | Coupons / Billing | Skips `billVersion` bump when `active`, doesn't guard `!fresh`, and returns hardcoded `coupon.code` | [ ] Open |
+| [BUG-017](#bug-017-paypreference-not-updated-when-reusing-an-existing-razorpay-order) | **Minor** | Payments / Realtime | Switching back from `counter` to `online` leaves `payPreference: "counter"` and emits no admin event | [ ] Open |
+| [BUG-018](#bug-018-markpaid-leaves-table-status-stale-if-settlesession-returns-409) | **Minor** | Admin Sessions | If `freezeBill()` runs on an `active` session and `settleSession()` fails, table stays `occupied` | [ ] Open |
+| [BUG-019](#bug-019-orphaned-empty-active-session-if-crash-before-cleanup) | **Minor** | Sessions | Crash between `Session.create()` and `Session.deleteOne()` leaves an empty `active` session in `openTables` | [ ] Open |
+| [BUG-020](#bug-020-inconsistent-order-queries-sessionorders-vs-ordersession) | **Minor** | Orders / Billing | Billing and PDFs query `session.orders`; views, kitchen, admin sessions, and analytics query `Order.session` | [ ] Open |
+| [BUG-021](#bug-021-concurrent-menu-image-update-cleanup-race) | **Minor** | Menu / Storage | Concurrent image replacements can delete an image that another request just restored | [ ] Open |
+| [BUG-022](#bug-022-couponvalidator-accepts-impossible-iso-datetime-strings) | **Minor** | Validation / Coupons | `"2027-02-31T00:00:00Z"` bypasses `isPlainDate` and silently rolls over to `2027-03-03` | [ ] Open |
+| [BUG-023](#bug-023-loginlimiter-runs-before-protectadmin-on-change-password) | **Minor** | Auth / Rate Limiting | Shares the `10/15m` IP bucket with `/login`; unauthenticated calls can lock out logins | [ ] Open |
+| [BUG-024](#bug-024-no-magic-byte-verification-on-image-uploads) | **Minor** | Security / Uploads | `upload.js` trusts client-supplied `file.mimetype` instead of inspecting file bytes | [ ] Open |
+| [BUG-025](#bug-025-changepassword-missing-null-admin-guard) | **Minor** | Auth | Crashes with `500` if the admin is deleted between `protectAdmin` and `Admin.findById` | [ ] Open |
+| [BUG-026](#bug-026-bcrypt-72-byte-truncation-and-seedadmin-max-length) | **Minor** | Auth / Validation | Checks UTF-16 `.length` instead of UTF-8 byte length; `seedAdmin.js` omits max length | [ ] Open |
+| [BUG-027](#bug-027-duplicate-menuitemid-lines-bypass-max-20-per-order) | **Minor** | Validation / Orders | Repeating the same `menuItemId` on multiple lines allows up to 600 units in one order | [ ] Open |
+| [BUG-028](#bug-028-no-pertablelimiter-on-bill-and-coupon-routes) | **Minor** | Rate Limiting | `/me/coupon`, `/me/request-bill`, `/me/cancel-bill`, `/me/pay-at-counter` lack per-table throttling | [ ] Open |
+| [BUG-029](#bug-029-cloudinaryimage-regex-ignores-cloud-name-and-query-strings) | **Minor** | Storage | Matches another Cloudinary account's URL and fails to match URLs containing `?` query strings | [ ] Open |
+| [BUG-030](#bug-030-payonlinemandatory-ignores-missing-razorpay-webhook-secret) | **Minor** | Settings / Payments | Allows enabling mandatory online payment even when `RAZORPAY_WEBHOOK_SECRET` is unset | [ ] Open |
+| [BUG-031](#bug-031-env-parsing-edge-cases-and-weak-placeholder-blocklist) | **Minor** | Config | Whitespace `CLIENT_URL` leaves `env.clientUrl` undefined; `TRUST_PROXY=true` becomes `0`; only 4 placeholders blocked | [ ] Open |
+| [BUG-032](#bug-032-phone-validation-rejects-international-numbers) | **Minor** | Validation / Sessions | Only accepts 10-digit Indian mobile numbers starting with `6-9` | [ ] Open |
+| [BUG-033](#bug-033-unrestricted-billprefix-characters) | **Minor** | Validation / PDF | Accepts `/`, `\`, spaces, and non-Latin characters in `billPrefix` | [ ] Open |
+| [BUG-034](#bug-034-phone-only-session-rejoin-trade-off) | **Minor** | Auth / Sessions | Anyone with `qrToken` and another diner's phone receives a token for that guest | [ ] Open |
+| [BUG-035](#bug-035-verifyrazorpaypayment-null-session-dereference) | **Minor** | Payments | Crashes with `500` if `outcome === "already"` and `session` is `null` | [ ] Open |
+| [BUG-036](#bug-036-sync-pdf-render-errors-after-headers-sent) | **Minor** | PDF / Error Handling | If `renderBillPdf()` throws after `doc.pipe(res)`, `errorHandler` hits `ERR_HTTP_HEADERS_SENT` | [ ] Open |
+| [BUG-037](#bug-037-pdf-layout-quirks-on-long-bills-and-long-names) | **Minor** | PDF | Reserves 200pt on every page of a long bill; 80-char restaurant name can overlap `Table N` on QR PDF | [ ] Open |
+| [BUG-038](#bug-038-createcoupon-does-not-clear-maxdiscount-for-flat-coupons) | **Minor** | Coupons | Unlike `updateCoupon()`, `flat` coupons can store an unused `maxDiscount` on create | [ ] Open |
+| [BUG-039](#bug-039-getorcreatepayment-32s-wait-window-is-short) | **Minor** | Payments | `8 x 400ms` (`3.2s`) returns `409` if Razorpay takes slightly longer than 3.2s to respond | [ ] Open |
+| [BUG-040](#bug-040-gettopitems-nondeterministic-name-and-isveg) | **Minor** | Analytics | Unsorted `orders` query makes dish name/veg label depend on DB order after edits | [ ] Open |
+| [BUG-041](#bug-041-admin-list-endpoint-pagination-and-sort-gaps) | **Minor** | Admin APIs | `getSessions` silently defaults unknown status & lacks pagination meta/`closedAt`; `getOrders` lacks pagination & mixed sort; `getPaymentsToReview` capped at 100 | [ ] Open |
+| [BUG-042](#bug-042-db-listeners-and-cloudinary-upload-timeout-missing) | **Minor** | Ops / Resilience | `db.js` lacks `error`/`disconnected` listeners; `upload_stream` has no timeout | [ ] Open |
+| [BUG-043](#bug-043-minor-schema-constraints-indexes-and-round2-extreme-edge) | **Minor** | DB / Utils | Missing unique/range constraints & indexes (`billNumber`, `CouponUsage`, `usedCount`, `prepTime`, `Session {status,createdAt}`); `round2(1e21) === 0` | [ ] Open |
+| [BUG-044](#bug-044-counter-payment-record-silently-dropped-on-db-error) | **Minor** | Payments / Analytics | If `Payment.create()` throws inside `safely()`, session stays `paid` and analytics split diverges | [ ] Open |
+| [BUG-045](#bug-045-zero-price-only-order-deadlock) | **Minor** | Billing / Payments | A session with only Rs. 0 items can be frozen, then both `payAtCounter` and `markPaid` reject it | [ ] Open |
+| [BUG-046](#bug-046-missing-test-suite-and-legacy-multer-1x) | **Minor** | Testing / Dependencies | No automated tests in `package.json`; `multer` is on `1.4.5-lts.2` (offline, unaudited) | [ ] Open |
 
 ---
 
-## Critical
+## Major Bugs
 
-### BUG-001: `Payment` unique sparse index breaks every 2nd payment
-- **Severity:** Critical
+### BUG-001: `settleSession()` has no `billVersion` or total guard
+- **Severity:** Major
 - **Files:**
-  - `backend/src/models/Payment.js:17`, `backend/src/models/Payment.js:35`
-  - `backend/src/controllers/paymentController.js:63-69`
-  - `backend/src/utils/payment.js` (`settleSession`, `safely("save payment record", ...)`)
-  - `backend/src/controllers/analyticsController.js` (`counterPayments` query & `paymentSplit`)
+  - `backend/src/utils/payment.js:51-61`
+  - `backend/src/utils/onlinePayment.js:89-97`
+  - `backend/src/controllers/adminSessionController.js:139-143`
+- **What's wrong:** Both `confirmOnlinePayment` and `markPaid` validate `billSnapshot` in memory, then call `settleSession()`, which claims the session using only `{ _id: session._id, status: "bill_requested", paymentStatus: "unpaid" }`.
+- **Impact:** If a coupon changes or an order is cancelled (triggering `refreshFrozenBill`) between the check and `settleSession()`, the session can be marked `paid` at the **new** total while Razorpay charged the **old** amount — or an empty Rs. 0 bill (all orders cancelled) can be settled, burning an invoice number.
+- **Fix:** Pass `expectedBillVersion` (and/or `expectedTotal`) into `settleSession()` and include it in the `Session.findOneAndUpdate` filter.
+- [ ] Fixed
+
+### BUG-002: Global `/api` rate limit blocks shared restaurant Wi-Fi
+- **Severity:** Major
+- **File:** `backend/src/app.js:68-77`
+- **What's wrong:** Although order and payment routes switched to `perTableLimiter`, a global `rateLimit` of `300` requests / 15 min **per IP** runs ahead of all `/api/*` routes (menu, sessions, orders, bills, payments, and admin dashboards).
+- **Impact:** Roughly 25–30 tables on the same restaurant Wi-Fi IP making ~10 calls each in 15 minutes will hit HTTP `429` for everyone, including kitchen and staff screens.
+- **Fix:** Raise the global per-IP cap significantly or split limits so authenticated customer/admin routes key by `sessionId` / `adminId` rather than IP.
+- [ ] Fixed
+
+### BUG-003: Graceful shutdown still hangs 10s and exits with code `1`
+- **Severity:** Major
+- **File:** `backend/src/server.js:41-46`
+- **What's wrong:** `await closeSocket()` runs **before** `httpServer.closeIdleConnections?.()`. **Verified** in `backend/node_modules/socket.io/dist/index.js`: `io.close()` calls `this.httpServer.close(...)` internally and waits for open HTTP keep-alive connections to drain before invoking its callback.
+- **Impact:** Any idle browser keep-alive connection keeps `closeSocket()` hanging until the 10-second safety timer kills the process with exit code `1`.
+- **Fix:** Call `httpServer.closeIdleConnections?.()` **before** `await closeSocket()`, and call `httpServer.closeAllConnections?.()` in the fallback timer.
+- [ ] Fixed
+
+### BUG-004: Kitchen order cancellation has two TOCTOU races
+- **Severity:** Major
+- **File:** `backend/src/controllers/kitchenController.js:79-109`
 - **What's wrong:**
-  ```js
-  razorpayPaymentId: { type: String, default: null },
-  ...
-  paymentSchema.index({ razorpayPaymentId: 1 }, { unique: true, sparse: true });
-  ```
-  In MongoDB, a `sparse` unique index skips only documents where the field is **absent** (`undefined`), **not** explicit `null`. Because `default: null` explicitly writes `razorpayPaymentId: null` to every new document, MongoDB indexes it.
-- **Verified:** Confirmed with Node: `new Payment({ ... }).razorpayPaymentId === null` and the schema index is `{ unique: true, sparse: true }`. On Atlas, the `payments` collection does **not** exist yet — so fixing this before creating any payment avoids needing to drop a bad index in Atlas.
-- **Impact:**
-  - **Razorpay:** The 2nd `POST /api/payments/razorpay/create` fails with **HTTP 409 (`razorpayPaymentId already exists`)**, leaving an orphaned order created on Razorpay.
-  - **Counter (cash/UPI/card):** Every counter payment after the 1st hits `E11000` inside `safely("save payment record", ...)`, which silently swallows the error and only logs it. The session becomes `paid` with **no `Payment` record**, causing `analyticsController` (`paymentSplit.cash / upi / card`) to silently lose every counter payment after the 1st so `online + cash + upi + card !== totals.revenue`.
-- **Fix:** Replace `sparse: true` with a partial filter (matching `Order.js`):
-  ```js
-  paymentSchema.index(
-    { razorpayPaymentId: 1 },
-    { unique: true, partialFilterExpression: { razorpayPaymentId: { $type: "string" } } }
-  );
-  ```
-  If the server is ever started before this fix and creates the old index in Atlas, drop `razorpayPaymentId_1` from the `payments` collection before restarting.
+  1. Line `80` reads `session.status`, then line `88` cancels the `Order`. A concurrent payment or walkout close can finish between those two queries, leaving a cancelled order on a `paid`/`closed` session (breaking PDF invoice totals and analytics).
+  2. `billVersion` is incremented on line `107` **after** the order is already marked `cancelled` on line `88`, creating a window where `freezeBill()` or `closeSession()` commits with an outdated total without seeing a version bump.
+- **Impact:** Mismatched invoices, stale frozen bills, or wrong walkout amounts under concurrent activity.
+- **Fix:** Use a MongoDB transaction (supported on Atlas) to verify `session.status`, cancel the order, and `$inc` `billVersion` atomically.
 - [ ] Fixed
 
----
-
-## High
-
-### BUG-002: Kitchen can cancel orders on `paid` or `closed` sessions
-- **Severity:** High
+### BUG-005: `supersedeOpenOnlinePayments()` race and missing call sites
+- **Severity:** Major
 - **Files:**
-  - `backend/src/controllers/kitchenController.js:12-18`, `backend/src/controllers/kitchenController.js:70-92`
-  - `backend/src/utils/billPdf.js:28-40`
-  - `backend/src/controllers/analyticsController.js` (`getSummary` / `getTopItems` order query)
-- **What's wrong:** `updateOrderStatus` checks only `ALLOWED_MOVES[order.status].includes(newStatus)` without checking the parent session's status. Any order still in `placed`, `preparing`, or `ready` after a guest pays (or after staff closes the session as a walkout) can be changed to `cancelled`.
-- **Impact:** `refreshFrozenBill` returns early when `session.status !== "bill_requested"`, so `billSnapshot.subtotal` and `billSnapshot.total` stay unchanged — while `buildBillData` (PDF tax invoice) and `analyticsController` both exclude `cancelled` orders. The printed e-bill's line items no longer sum to the subtotal/total, and `orders`/`itemsSold`/`top-items` diverge from `revenue`.
-- **Fix:** Load the order's `Session` before cancelling and return `409` if `session.status` is `"paid"` or `"closed"` (handle post-payment issues via a refund/credit flow instead).
-- [ ] Fixed
-
-### BUG-003: `freezeBill` and `refreshFrozenBill` cancellation races
-- **Severity:** High
-- **Files:**
-  - `backend/src/utils/billing.js` (`freezeBill`, `refreshFrozenBill`)
+  - `backend/src/controllers/billController.js:85-90`, `backend/src/controllers/billController.js:120-129`
+  - `backend/src/utils/billing.js:172-202`
+  - `backend/src/controllers/adminSessionController.js:194-206`
 - **What's wrong:**
-  - `freezeBill` locks with `{ _id: session._id, status: "active", orders: { $size: session.orders.length } }`. If the kitchen cancels an existing order between `buildBill()` and `findOneAndUpdate()`, the array length does **not** change, so the bill freezes with a stale snapshot that still charges for the cancelled order.
-  - `refreshFrozenBill` has no version/optimistic lock: if two orders on the same `bill_requested` session are cancelled concurrently, the earlier read can overwrite the later write with a stale snapshot.
-- **Fix:** Add a numeric `billVersion` (or `orderVersion`) counter on `Session`, `$inc` it whenever an order is linked or cancelled (or coupon changes), and match on that exact value in `freezeBill`, `refreshFrozenBill`, and `closeSession`.
+  1. In `saveCoupon`, `Session.findOneAndUpdate` updates the total first, then `supersedeOpenOnlinePayments()` marks **all** `status: "created"` Razorpay payments as `failed` without filtering by `amount: { $ne: bill.total }`. A new Razorpay payment started in between gets killed immediately.
+  2. `applyCoupon` and `removeCoupon` supersede open payments even when nothing changed (e.g., calling `DELETE /me/coupon` when no coupon is applied).
+  3. Conversely, `refreshFrozenBill()` (when kitchen cancels an item) and `closeSession()` (closing a `bill_requested` table) **never** call `supersedeOpenOnlinePayments()`, leaving stale open Razorpay payment records.
+- **Fix:** Pass `amount: { $ne: newTotal }` when superseding for a changed bill, skip no-op coupon calls, and call `supersedeOpenOnlinePayments()` in `refreshFrozenBill()` and `closeSession()`.
 - [ ] Fixed
 
-### BUG-004: `closeSession` walkout mismatch and concurrent-order race
-- **Severity:** High
-- **Files:**
-  - `backend/src/controllers/adminSessionController.js:154-177`
+### BUG-006: `createRazorpayOrder()` stale bill and 30s placeholder race
+- **Severity:** Major
+- **File:** `backend/src/controllers/paymentController.js:47-73`, `backend/src/controllers/paymentController.js:88-103`
 - **What's wrong:**
-  - `unpaidAmount` is computed as the raw sum of non-cancelled orders (ignoring coupons and GST), whereas `getSessions` shows `billSnapshot.total` when `status === "bill_requested"`. Walkout reports in `analyticsController` therefore disagree with the session list.
-  - Line `170` updates with `{ _id: session._id, status: session.status, paymentStatus: "unpaid" }` without checking `orders: { $size: session.orders.length }` (or a version counter). If a guest places an order between reading orders and closing an "empty" table, the session closes with `unpaidAmount: 0` and disappears from walkouts.
-- **Fix:** For `bill_requested` sessions, use `session.billSnapshot.total` (or compute with `buildBill` for `active` sessions so GST/discount conventions are consistent and documented). Add the order-count/version condition to `Session.findOneAndUpdate`.
+  1. Between `protectCustomer` loading `req.customerSession` and creating the Razorpay order, the bill may be modified, cancelled, or paid; line `103` also updates `payPreference: "online"` unconditionally.
+  2. If `razorpay.orders.create()` takes longer than `STALE_PLACEHOLDER_MS` (`30s`), another concurrent request deletes the placeholder. The first request then creates a live Razorpay order and fails with `DocumentNotFoundError` on `placeholder.save()` (**verified** in `mongoose/lib/model.js`), while the second creates a **duplicate** Razorpay order.
+- **Fix:** Re-verify `{ status: "bill_requested", paymentStatus: "unpaid", "billSnapshot.total": total }` right before calling Razorpay and before setting `payPreference`. Handle `DocumentNotFoundError` and lengthen/lease the placeholder instead of unconditionally deleting at 30s.
 - [ ] Fixed
 
-### BUG-005: `getSessions` shows wrong `amountDue` for zero-total frozen bills
-- **Severity:** High
+### BUG-007: `refreshFrozenBill()` silently drops after 5 retries and hides stripped coupons
+- **Severity:** Major
+- **File:** `backend/src/utils/billing.js:172-194`
+- **What's wrong:** If all 5 optimistic-lock retries fail under concurrent updates, the function silently returns with a **stale frozen bill** (no log, no error). Also, if a coupon expires or hits its limit when an order is cancelled and `refreshFrozenBill` recalculates the bill, it strips `couponCode` without emitting `couponProblem` to the customer or staff.
+- **Fix:** Log/alert (or retry via queue/transaction) when retries exhaust, and include `couponProblem` in the `bill:updated` socket payload.
+- [ ] Fixed
+
+### BUG-008: Coupon `perUserLimit` not enforced atomically at settlement
+- **Severity:** Major
+- **File:** `backend/src/utils/payment.js:84-112`
+- **What's wrong:** `usageLimit` is now incremented atomically, but `perUserLimit` is only checked before payment in `findUsableCoupon()`. Two tables using the same phone number and paying concurrently can both redeem a `perUserLimit: 1` coupon.
+- **Fix:** Enforce per-user coupon redemption inside a MongoDB transaction at settlement, and add a unique index on `{ coupon: 1, session: 1 }` on `CouponUsage`.
+- [ ] Fixed
+
+### BUG-009: Duplicate `clientRequestId` can return `200` for a rolled-back order
+- **Severity:** Major
+- **File:** `backend/src/controllers/orderController.js:104-140`
+- **What's wrong:** In the 3-step save, step (a) links `orderId` to `session.orders`, step (b) inserts the `Order`, and step (c) re-checks `status: "active"`. If a duplicate request arrives between (b) and (c) while `requestBill` flips the session to `bill_requested`, `findPlacedOrder()` sees the linked order and returns `200 "Order already placed"` — and moments later step (c) unlinks and **deletes** it. Also, a crash between (b) and (c) during a concurrent `freezeBill` can leave a cooked order on a `bill_requested` session that is not included in `billSnapshot`.
+- **Fix:** Wrap order creation and session linking in a MongoDB transaction.
+- [ ] Fixed
+
+### BUG-010: Revoked or password-changed admins keep live WebSocket access
+- **Severity:** Major
 - **Files:**
-  - `backend/src/controllers/adminSessionController.js:61-79` (specifically line `72`)
-- **What's wrong:**
-  ```js
-  amountDue: billTotal > 0 ? billTotal : subtotal,
-  ```
-  If a `bill_requested` or `paid` session has a 100% coupon so `billSnapshot.total === 0` while `subtotal > 0`, `amountDue` displays the **full pre-discount subtotal** instead of `0`. The returned object also omits `unpaidAmount` for `walkout` sessions.
-- **Fix:** Check `session.status !== "active" ? billTotal : subtotal` (instead of `billTotal > 0`), and include `unpaidAmount: session.unpaidAmount` in the response payload.
+  - `backend/src/socket/index.js:31-37`
+  - `backend/src/controllers/adminUserController.js:60-64`
+  - `backend/src/controllers/authController.js:59-63`
+- **What's wrong:** Socket `authenticate()` checks `admin.isActive` for `type === "admin"`, but never checks `admin.passwordChangedAt` (unlike `protectAdmin` in `backend/src/middleware/authAdmin.js:31`). Disabling an admin or resetting/changing a password also never disconnects already-open sockets in the `admins` room, so they keep receiving live orders, payments, and customer phone numbers.
+- **Fix:** Mirror the `passwordChangedAt` check in `authenticate()`, store `socket.data.adminId`, and disconnect that admin's sockets on disable/password change.
 - [ ] Fixed
 
-### BUG-006: Double-tap race in `createRazorpayOrder`
-- **Severity:** High
+### BUG-011: `getPublicSettings()` can lock out UI payments when Razorpay is disabled
+- **Severity:** Major
 - **Files:**
-  - `backend/src/controllers/paymentController.js:42-69`
-  - `backend/src/models/Payment.js:16`
-- **What's wrong:** Two simultaneous `POST /api/payments/razorpay/create` requests both see no existing `created` payment, both call `razorpay.orders.create()`, and both insert a `Payment` document. `razorpayOrderId` also has no unique index.
-- **Impact:** Duplicate Razorpay orders and duplicate pending `Payment` records for the same session and amount.
-- **Fix:** Add a unique partial index on `{ session: 1, amount: 1 }` for `{ mode: "razorpay", status: "created" }` (or acquire a short lock / upsert slot before calling Razorpay), and add a unique partial index on `razorpayOrderId` where `{ $type: "string" }`.
-- [ ] Fixed
-
-### BUG-007: Razorpay webhook hardening and `onlinePayment` edge cases
-- **Severity:** High
-- **Files:**
-  - `backend/src/controllers/webhookController.js:14`, `backend/src/controllers/webhookController.js:40-56`
-  - `backend/src/utils/onlinePayment.js:31-68`
-- **What's wrong:**
-  1. `webhookController` never checks that `entity.order_id` is a non-empty string. If `order_id` is `null`/`undefined`, `Payment.findOne({ razorpayOrderId: entity.order_id })` can match counter payment records (which have `razorpayOrderId: null`).
-  2. Does not verify `entity.currency === "INR"` or `entity.status === "captured"` (relevant for `order.paid`).
-  3. If a **second distinct** `razorpayPaymentId` is ever captured for the same `razorpayOrderId`, `Payment.findOneAndUpdate({ _id: payment._id, status: "created" }, ...)` returns `null` and `confirmOnlinePayment` reports `"already"` (HTTP 200), **silently dropping the duplicate captured payment** instead of flagging it for refund review.
-  4. If `confirmOnlinePayment` hits MongoDB error `11000` (e.g., mismatched `order_id` reusing an existing `razorpayPaymentId`), `errorHandler` returns `409`, causing Razorpay to keep retrying the webhook.
-  5. `confirmOnlinePayment` dereferences `session.billSnapshot.total` without checking `if (!session)` (throws `TypeError` / 500 if session was deleted).
-- **Fix:** Validate `typeof entity.order_id === "string" && entity.order_id.length > 0`, `entity.currency === "INR"`, and `entity.status === "captured"`. When `status !== "created"`, compare `existing.razorpayPaymentId !== razorpayPaymentId` and create/flag a `needsReview` alert if different. Guard `if (!session)` in `confirmOnlinePayment`.
-- [ ] Fixed
-
----
-
-## Medium
-
-### BUG-008: `verifyRazorpayPayment` does not confirm capture status
-- **Severity:** Medium
-- **Files:** `backend/src/controllers/paymentController.js:90-119`
-- **What's wrong:** Bills are settled immediately upon validating the checkout HMAC signature (`order_id|payment_id`), without fetching the payment from Razorpay to verify `status === "captured"` (vs `"authorized"`).
-- **Impact:** If automatic capture is ever turned off in the Razorpay dashboard, an authorized-only payment unlocks the meal/e-bill even if it expires and auto-refunds later.
-- **Fix:** Fetch the payment via `razorpay.payments.fetch(paymentId)` (confirming `status === "captured"`, `order_id === orderId`, `currency === "INR"`, and `amount === expectedPaise`), or keep settlement strictly on `payment.captured` webhook while returning a pending status from `/verify`.
-- [ ] Fixed
-
-### BUG-009: Frozen-bill coupon edits do not notify admins
-- **Severity:** Medium
-- **Files:** `backend/src/controllers/billController.js:64-86`, `backend/src/controllers/billController.js:100-117`
-- **What's wrong:** When a customer calls `POST /api/sessions/me/coupon` or `DELETE /api/sessions/me/coupon` on a `bill_requested` session, `saveCoupon` emits `bill:updated` only to `session:<id>`, **not** to `admins` (unlike `refreshFrozenBill`). It also leaves any existing `status: "created"` Razorpay payment open for the old amount (though `confirmOnlinePayment` later catches amount mismatch and flags `needsReview`).
-- **Fix:** Emit `bill:updated` to `admins` with `{ sessionId, tableNumber, total: bill.total }` (same payload as `refreshFrozenBill`), and mark superseded `status: "created"` Razorpay payments for the old amount as `"failed"` (or warn the guest if an online payment is in progress).
-- [ ] Fixed
-
-### BUG-010: `cancelBill` leaves stale `payPreference`
-- **Severity:** Medium
-- **Files:** `backend/src/controllers/billController.js` (`cancelBill`)
-- **What's wrong:** `cancelBill` resets `status: "active"`, `billSnapshot: EMPTY_BILL`, and `billRequestedAt: null`, but leaves `payPreference` as `"counter"` or `"online"`.
-- **Impact:** After unfreezing and ordering more items, the admin panel still displays the old payment preference.
-- **Fix:** Include `payPreference: null` in the `cancelBill` update.
-- [ ] Fixed
-
-### BUG-011: Zero-total empty-bill settlement and dropped `couponProblem`
-- **Severity:** Medium
-- **Files:**
-  - `backend/src/controllers/billController.js:159-185` (`payAtCounter`)
-  - `backend/src/controllers/adminSessionController.js:114-135` (`markPaid`)
-- **What's wrong:**
-  - If all orders in a `bill_requested` session are cancelled (`billSnapshot.subtotal === 0` and `total === 0`), guests can still call `payAtCounter` and staff can still call `markPaid`, burning a sequential invoice number (`SD-000xxx`) and writing a Rs.0 `Payment`. (Note: a `subtotal > 0` bill discounted to `total === 0` by a 100% coupon *should* still be closeable as paid.)
-  - In `markPaid`, when `session.status === "active"`, `const frozen = await freezeBill(session)` returns `couponProblem`, which is silently discarded — staff gets no notice if a coupon expired right at payment time.
-- **Fix:** Reject `payAtCounter` / `markPaid` when `billSnapshot.subtotal <= 0` (suggest closing the table instead). Include `couponProblem` in `markPaid`'s response when present.
-- [ ] Fixed
-
-### BUG-012: Coupon limits not enforced atomically at settlement
-- **Severity:** Medium
-- **Files:**
-  - `backend/src/utils/billing.js` (`findUsableCoupon`)
-  - `backend/src/utils/payment.js` (`settleSession` coupon update)
-- **What's wrong:** `findUsableCoupon` checks `usageLimit` and `perUserLimit` before payment, and `settleSession` unconditionally runs `Coupon.findOneAndUpdate({ code }, { $inc: { usedCount: 1 } })` and `CouponUsage.create(...)`.
-- **Impact:** Beyond the single-use race noted in `README.MD`, concurrent settlements can push `usedCount` past **any** `usageLimit` and create more `CouponUsage` records than `perUserLimit`.
-- **Fix:** Add `usedCount: { $lt: coupon.usageLimit }` (when `usageLimit !== null`) to the atomic increment filter, and consider MongoDB transactions (Atlas supports them!) when enforcing `perUserLimit` strictly at payment time. Log/flag if a concurrent payment exhausted the coupon after the bill was frozen.
-- [ ] Fixed
-
-### BUG-013: Inconsistent order queries (`session.orders` vs `Order.session`)
-- **Severity:** Medium
-- **Files:**
-  - `backend/src/controllers/orderController.js` (`Order.create` → `Session.findOneAndUpdate` → `Order.deleteOne`)
-  - Query by `Order.session`: `backend/src/utils/sessionView.js`, `backend/src/controllers/kitchenController.js:47`, `backend/src/controllers/adminSessionController.js:45,94`, `backend/src/controllers/analyticsController.js`
-  - Query by `session.orders`: `backend/src/utils/billing.js` (`getSessionSubtotal`), `backend/src/utils/billPdf.js:28`, `backend/src/controllers/adminSessionController.js` (`closeSession`)
-- **What's wrong:** If the Node process crashes between `Order.create` and `Session.findOneAndUpdate` (or `Order.deleteOne`), an orphan order exists with `order.session = session._id` that is **not** in `session.orders`. It shows up in the kitchen queue, customer view, and admin session totals, yet is never billed or included on the PDF invoice.
-- **Fix:** Wrap order creation + `session.orders` push in a MongoDB transaction (supported on Atlas), **or** standardize reads on `session.orders` / add a reconciliation script/check.
-- [ ] Fixed
-
-### BUG-014: `findOrCreateOpenSession` missing null/active check and socket event
-- **Severity:** Medium
-- **Files:** `backend/src/controllers/sessionController.js` (`findOrCreateOpenSession`)
-- **What's wrong:**
-  1. `Table.findById(tableId)` is dereferenced without checking `if (!table)` (throws `500` if the table was deleted mid-race).
-  2. The atomic claim `Table.findOneAndUpdate({ _id: table._id, currentSession: null }, ...)` does not check `isActive: true`, so a table deactivated mid-request can still open a session.
-  3. No `emitToAdmins("table:statusChanged", { tableId, tableNumber, status: "occupied" })` is emitted when a table opens.
-- **Fix:** Guard `if (!table) throw new ApiError(404, ...)`, add `isActive: true` to the claim filter, and emit `table:statusChanged` with `status: "occupied"` upon claiming.
-- [ ] Fixed
-
-### BUG-015: Per-IP rate limits will throttle shared restaurant Wi-Fi
-- **Severity:** Medium
-- **Files:**
-  - `backend/src/routes/orderRoutes.js:15-21` (`max: 30` per 15 min per IP)
-  - `backend/src/routes/paymentRoutes.js:15-21` (`max: 60` per 15 min per IP)
-  - `backend/src/routes/sessionRoutes.js:25-31` (`max: 60` per 15 min per IP)
-- **What's wrong:** Because every diner on restaurant Wi-Fi shares one public IP, 30 orders in 15 minutes across the entire restaurant will trigger HTTP `429` during lunch/dinner rush.
-- **Fix:** Since `protectCustomer` already runs before `orderLimiter` and `paymentLimiter`, pass `keyGenerator: (req) => String(req.customerSession._id)` (with fallback to `req.ip`), and raise `startLimiter` if expecting busy Wi-Fi traffic.
-- [ ] Fixed
-
-### BUG-016: `Settings` singleton race and `payOnlineMandatory` drift
-- **Severity:** Medium
-- **Files:**
-  - `backend/src/models/Settings.js:23-24`, `backend/src/models/Settings.js:34-40`
-  - `backend/src/controllers/settingsController.js` (`updateSettings`)
-  - `backend/src/controllers/orderController.js` (`placeOrder`)
-- **What's wrong:**
-  1. `Settings.getSettings()` does `findOne()` then `create({})` with no fixed `_id` or unique key, so concurrent first requests on an empty DB can create duplicate `Settings` docs.
-  2. The comment in `Settings.js` states `payOnlineMandatory: true` means *"customer must pay online before the order is sent to the kitchen"*, but `orderController` never enforces it (only `payAtCounter` checks it; `README.MD` lists prepaid ordering as roadmap).
-  3. If Razorpay keys are later removed (or `RAZORPAY_WEBHOOK_SECRET` is missing) while `payOnlineMandatory` stays `true` in the DB, guests are completely locked out of paying (`pay-at-counter` returns `403` and `razorpay/create` returns `503`).
-- **Fix:** Use a fixed singleton key (e.g., `_id: "default"` or `findOneAndUpdate({}, { $setOnInsert: {} }, { upsert: true, new: true })`). Align the comment/docs with actual behavior, and check `isRazorpayConfigured` in `payAtCounter` (or warn in `settingsController` if webhook secret is unset).
-- [ ] Fixed
-
-### BUG-017: Graceful shutdown hangs on Socket.io connections
-- **Severity:** Medium
-- **Files:**
-  - `backend/src/server.js:27-51` (line `40`: `httpServer.close(...)`)
-  - `backend/src/socket/index.js` (`initSocket`)
-- **What's wrong:** `shutdown()` calls `httpServer.close()` without closing Socket.io (`io.close()`). Any open WebSocket client prevents `httpServer.close()` from completing, so every stop/deploy hangs for 10 seconds and exits with code **`1`**.
-- **Fix:** Export a `closeSocket()` helper calling `io?.close()` and invoke it (plus `httpServer.closeIdleConnections?.()`) inside `shutdown()`.
-- [ ] Fixed
-
-### BUG-018: URL, MIME-type, and query-operator validation gaps
-- **Severity:** Medium
-- **Files:**
-  - `backend/src/validators/menuItemValidator.js:12`
-  - `backend/src/validators/settingsValidator.js:13`
-  - `backend/src/middleware/upload.js:13`
-  - `backend/src/controllers/menuItemController.js` (`getMenuItems` `filter.category`)
-- **What's wrong:**
-  1. `z.string().trim().url()` accepts `javascript:alert(1)` and `data:` URLs for both `menuItem.image` and `settings.logo`. **Verified in Node:** both schemas returned `success: true` for `"javascript:alert(1)"`.
-  2. `upload.js` checks `file.mimetype.startsWith("image/")`, allowing `image/svg+xml` and trusting the client-declared MIME type.
-  3. `menuItemController.getMenuItems` assigns raw `req.query.category` directly to `filter.category`, allowing Express `qs` object operators (e.g., `?category[$ne]=...`).
-- **Fix:**
-  - Validate URLs with `new URL(val)` and allow only `protocol === "https:" || protocol === "http:"`.
-  - Allowlist raster MIME types (`["image/jpeg", "image/png", "image/webp", "image/gif"]`) in `upload.js`.
-  - Validate `category` with an ObjectId regex (or coerce with `String(category)`).
-- [ ] Fixed
-
-### BUG-019: Missing admin/staff management and change-password APIs
-- **Severity:** Medium
-- **Files:**
-  - `backend/src/routes/authRoutes.js`
-  - `backend/src/models/Admin.js` (`role`, `isActive`)
-  - `backend/src/scripts/seedAdmin.js`
-  - `backend/src/config/env.js:44`
-- **What's wrong:** `Admin` supports `owner`, `staff`, and `kitchen` roles plus `isActive`, and `seedAdmin.js` tells the owner *"Login with the password from your .env file, then change it."* However, only `POST /login` and `GET /me` exist — there are no APIs to create/list/update/disable staff or kitchen accounts, change passwords, or invalidate tokens after a password change (`passwordChangedAt`). Additionally, `env.js:44` falls back to hardcoded `"Admin@12345"` if `SEED_ADMIN_PASSWORD` is unset.
-- **Fix:** Add owner-only admin CRUD endpoints (`POST/GET/PATCH /api/admin/users`), a `POST /api/admin/auth/change-password` route, `passwordChangedAt` check in `protectAdmin`, and require `SEED_ADMIN_PASSWORD` explicitly in `seedAdmin.js`.
+  - `backend/src/controllers/publicController.js:66-68`
+  - `backend/src/controllers/billController.js:179-181`
+- **What's wrong:** `payAtCounter()` correctly ignores `payOnlineMandatory` when `isRazorpayConfigured` is `false`, but `GET /api/settings/public` still sends `payOnlineMandatory: true` alongside `onlinePaymentsEnabled: false`. A frontend obeying those flags hides both payment buttons.
+- **Fix:** Return `payOnlineMandatory: Boolean(s.payOnlineMandatory && isRazorpayConfigured)`.
 - [ ] Fixed
 
 ---
 
-## Low / Hardening / Config / Operational
+## Minor Bugs & Hardening Issues
 
-### BUG-020: `razorpaySignature` accepts trailing non-hex characters
-- **Severity:** Low
-- **File:** `backend/src/utils/razorpaySignature.js:12-32`
-- **What's wrong:** `Buffer.from(givenHex, "hex")` stops reading at the first non-hex character. **Verified in Node:** both `validSig + "ZZ"` and `validSig + "gg"` return `true`.
-- **Fix:** Check `/^[0-9a-f]{64}$/i.test(givenHex)` before decoding.
+### Concurrency & Data Integrity
+
+#### BUG-012: Last-owner TOCTOU race in `updateAdminUser`
+- **File:** `backend/src/controllers/adminUserController.js:53-57`
+- **Issue:** Two active owners disabling/demoting each other simultaneously can both observe `others === 1` and leave **zero** active owners.
+- **Fix:** Perform the check and update inside a transaction or maintain an atomic owner guard.
 - [ ] Fixed
 
-### BUG-021: `couponValidator` accepts impossible calendar dates
-- **Severity:** Low
-- **File:** `backend/src/validators/couponValidator.js:13-15`
-- **What's wrong:** Unlike `dateRange.js`, `expirySchema` does not confirm the parsed date matches the input string. **Verified in Node:** `"2027-02-31"` passes validation and silently turns into `2027-03-03T18:29:59.999Z`.
-- **Fix:** Reuse the calendar round-trip check from `dateRange.js` (`isRealDay`).
+#### BUG-013: `deleteTable` TOCTOU race
+- **File:** `backend/src/controllers/tableController.js:30-38`
+- **Issue:** Checks `table.status !== "free"` then calls `deleteOne()`. A customer can claim the table in between, leaving a live session pointing to a deleted table.
+- **Fix:** Replace with `Table.findOneAndDelete({ _id: req.params.id, status: "free", currentSession: null })`.
 - [ ] Fixed
 
-### BUG-022: `round2()` floating-point rounding quirk
-- **Severity:** Low
-- **File:** `backend/src/utils/money.js:5`
-- **What's wrong:** `Math.round((amount + Number.EPSILON) * 100) / 100` breaks for numbers `>= 2` because `Number.EPSILON` is smaller than 1 ULP. **Verified in Node:** `round2(35.855)` returns `35.85` instead of `35.86`.
-- **Fix:** Perform calculations in integer paise where possible, or use `Math.round((amount + Math.sign(amount) * 1e-9) * 100) / 100`.
+#### BUG-014: Category delete and menu-item create/update race
+- **Files:** `backend/src/controllers/categoryController.js:49-57`, `backend/src/controllers/menuItemController.js:14-17`
+- **Issue:** Creating or updating a dish while its category is being deleted can leave an orphaned `category` reference.
+- **Fix:** Use a transaction around category deletion and item-count check (or soft-delete categories).
 - [ ] Fixed
 
-### BUG-023: Docker port mismatch, Atlas override, and `NODE_ENV` override
-- **Severity:** Low (High if running via Docker)
-- **Files:** `docker-compose.yml:19-25`, `backend/Dockerfile:4`, `backend/.env`
-- **What's wrong:**
-  1. `backend/.env` sets `PORT=5050`, while `docker-compose.yml:23-24` hardcodes `5000:5000` (and `README.MD` documents `localhost:5000`). Inside Docker, port `5000` will not reach the API on `5050`.
-  2. `docker-compose.yml` overrides `MONGO_URI` with `mongodb://mongo:27017/scandine`, ignoring your Atlas connection string.
-  3. `env_file: ./backend/.env` overrides `Dockerfile`'s `ENV NODE_ENV=production` back to `development`.
-- **Fix:** Align `PORT` (e.g., `ports: ["${PORT:-5000}:${PORT:-5000}"]`), pin `NODE_ENV: production` in `docker-compose.yml` `environment:` if desired, and document whether Docker should target local `mongo` or Atlas.
+#### BUG-015: `resolvePayment` concurrent overwrite race
+- **File:** `backend/src/controllers/adminPaymentController.js:47-56`
+- **Issue:** Concurrent resolves both read `needsReview: true` and overwrite each other's `note`.
+- **Fix:** Use an atomic `findOneAndUpdate({ _id, needsReview: true }, ...)` (or include the old `note` condition / append with an aggregation update).
 - [ ] Fixed
 
-### BUG-024: Missing pagination and wrong sort on historical lists
-- **Severity:** Low
-- **Files:** `backend/src/controllers/kitchenController.js:48`, `backend/src/controllers/adminSessionController.js` (`getSessions`)
-- **What's wrong:** `kitchenController.getOrders` always sorts `{ createdAt: 1 }` with `.limit(200)`, so `?status=served,cancelled` returns the 200 **oldest** orders ever rather than the newest. `getSessions` caps at `100` with no pagination or date filter.
-- **Fix:** Sort descending for historical statuses (`served`/`cancelled`), and add `page`/`limit` (and date range) query params.
+#### BUG-016: `saveCoupon` misses `billVersion` on `active` sessions and returns stale code
+- **File:** `backend/src/controllers/billController.js:79-83`, `backend/src/controllers/billController.js:116`
+- **Issue:** Doesn't increment `billVersion` when `session.status === "active"`, doesn't guard `if (!fresh)`, and returns hardcoded `coupon.code` instead of `fresh.couponCode`.
+- **Fix:** Always `$inc: { billVersion: 1 }` in `saveCoupon`, guard `!fresh`, and return `fresh.couponCode`.
 - [ ] Fixed
 
-### BUG-025: PDF formatting, sanitization, and stream error handling
-- **Severity:** Low
+#### BUG-017: `payPreference` not updated when reusing an existing Razorpay order
+- **File:** `backend/src/controllers/paymentController.js:99-103`
+- **Issue:** Switching back from `counter` to `online` when a `created` Razorpay order already exists leaves `payPreference: "counter"`, and no admin socket event is emitted.
+- **Fix:** Always update `payPreference: "online"` (only while `bill_requested` and `unpaid`) when different, and optionally notify `admins`.
+- [ ] Fixed
+
+#### BUG-018: `markPaid()` leaves table status stale if `settleSession()` returns `409`
+- **File:** `backend/src/controllers/adminSessionController.js:132-146`
+- **Issue:** If `freezeBill()` transitions an `active` session to `bill_requested` and `settleSession()` then fails to claim it, `session.status` stays `bill_requested` while `table.status` remains `occupied`.
+- **Fix:** Sync `table.status` to `bill_requested` (or wrap `freezeBill` + `settleSession` in a transaction).
+- [ ] Fixed
+
+#### BUG-019: Orphaned empty `active` session if crash before cleanup
+- **File:** `backend/src/controllers/sessionController.js:47-59`
+- **Issue:** A crash between `Session.create()` and `Session.deleteOne()` after losing a table-claim race leaves an empty `active` session that inflates `openTables` and shows forever in `?status=unpaid`.
+- **Fix:** Use a transaction or periodically clean up empty `active` sessions with `customers: []`.
+- [ ] Fixed
+
+#### BUG-020: Inconsistent order queries (`session.orders` vs `Order.session`)
 - **Files:**
-  - `backend/src/utils/billPdf.js:100`, `backend/src/utils/billPdf.js:172-187`
-  - `backend/src/controllers/tableController.js` (`downloadAllQrPdf`)
-  - `backend/src/controllers/ebillController.js` (`sendBillPdf`)
-- **What's wrong:**
-  - `totalRow` sets `lineBreak: false` without truncation, so long coupon codes can overlap the discount value.
-  - `paymentMode` prints generic `"Paid at counter"` instead of cash/UPI/card.
-  - `billPdf.js` line-item row wrapping can misalign if an extremely long dish name crosses a page break.
-  - `tableController.downloadAllQrPdf` passes raw `settings.restaurantName` to PDFKit without `toPdfText` sanitization.
-  - Neither streaming PDF endpoint attaches `doc.on("error", ...)`.
-- **Fix:** Extract `toPdfText` to a shared helper, wrap/truncate long labels in `totalRow`, fetch the successful `Payment.mode` for cash/UPI/card display, estimate wrapped item height before drawing, and attach PDF stream error handlers.
+  - Queries `session.orders`: `backend/src/utils/billing.js:19`, `backend/src/utils/billPdf.js:31`
+  - Queries `Order.session`: `backend/src/utils/sessionView.js:14`, `backend/src/controllers/kitchenController.js:49`, `backend/src/controllers/adminSessionController.js:50`, `backend/src/controllers/analyticsController.js:33`
+- **Issue:** Different subsystems read from different linkage sources, which can diverge if an order is ever unlinked or partially created.
+- **Fix:** Standardize reads on a single source once order creation runs inside a transaction (see [BUG-009](#bug-009-duplicate-clientrequestid-can-return-200-for-a-rolled-back-order)).
 - [ ] Fixed
 
-### BUG-026: `JWT_SECRET` strength and explicit algorithm checks
-- **Severity:** Low
-- **Files:** `backend/src/config/env.js:11-16`, `backend/src/utils/token.js:17`, `backend/src/utils/customerToken.js:22`
-- **What's wrong:** `env.js` does not reject weak secrets or the `.env.example` placeholder in production, and neither `verifyToken` nor `verifyCustomerToken` passes `{ algorithms: ["HS256"] }` to `jwt.verify`. (Your current local `.env` `JWT_SECRET` is 43 chars and non-placeholder.)
-- **Fix:** Enforce a minimum length (e.g., 32 chars) and block the example placeholder when `NODE_ENV === "production"`; pass `{ algorithms: ["HS256"] }` to `jwt.verify`.
+#### BUG-021: Concurrent menu image update cleanup race
+- **File:** `backend/src/controllers/menuItemController.js:53-61`
+- **Issue:** Concurrent image replacements (`img1 -> img2` and `img2 -> img1`) can delete an image that another request just restored.
+- **Fix:** Use `findByIdAndUpdate(..., { new: false })` to capture the exact previous image atomically before deleting, or defer deletion via cleanup job.
 - [ ] Fixed
 
-### BUG-027: Duplicate `clientRequestId` race during order rollback
-- **Severity:** Low
-- **File:** `backend/src/controllers/orderController.js` (`placeOrder` catch `11000` & `Order.deleteOne`)
-- **What's wrong:** If a duplicate request arrives in the narrow window after `Order.create` fails to link to a `bill_requested` session and before `Order.deleteOne` completes, the `11000` handler can return that about-to-be-deleted order with HTTP `200`.
-- **Fix:** Eliminated automatically when using a MongoDB transaction (see BUG-013); otherwise confirm `order._id` is linked in `session.orders` before returning `200`.
+### Validation, Security & Auth
+
+#### BUG-022: `couponValidator` accepts impossible ISO datetime strings
+- **File:** `backend/src/validators/couponValidator.js:13-23`
+- **Issue:** Plain `YYYY-MM-DD` strings are validated, but ISO datetimes bypass `isPlainDate`. **Verified:** `"2027-02-31T00:00:00Z"` passes and silently rolls over to `2027-03-03T00:00:00.000Z`.
+- **Fix:** Also validate the `YYYY-MM-DD` calendar portion of ISO datetime strings (or accept plain `YYYY-MM-DD` dates only).
 - [ ] Fixed
 
-### BUG-028: Phone-only session rejoin and persistent customer sockets
-- **Severity:** Low
-- **Files:** `backend/src/controllers/sessionController.js` (`alreadyJoined`), `backend/src/socket/index.js` (`authenticate`)
-- **What's wrong:** Anyone with a table's `qrToken` and another diner's phone number can receive a token for that guest (acceptable trade-off for no-signup QR dining, worth acknowledging). Customer sockets also stay open in `session:<id>` until JWT expiry even after a session is `paid` or `closed`.
-- **Fix:** Optional — disconnect sockets in `session:<id>` after emitting `session:paid` / `session:statusChanged("closed")` (with a short delay so clients receive the event).
+#### BUG-023: `loginLimiter` runs before `protectAdmin` on `/change-password`
+- **File:** `backend/src/routes/authRoutes.js:26`
+- **Issue:** Shares the `10/15m` per-IP bucket with `/login`, so unauthenticated hits to `/change-password` can lock out legitimate logins on the same IP.
+- **Fix:** Place `protectAdmin` before rate limiting on `/change-password` and use a separate limiter keyed by `req.admin._id`.
 - [ ] Fixed
 
-### BUG-029: Analytics `?limit=0` fallback and cross-midnight hourly bucket
-- **Severity:** Low
-- **File:** `backend/src/controllers/analyticsController.js` (`getTopItems` `limit`, `getSummary` `hourly`)
-- **What's wrong:** `parseInt(req.query.limit, 10) || 10` silently turns `?limit=0` into `10`. Also `hourly` buckets orders by `order.createdAt` hour for sessions selected by `paidAt`, so an order placed at 23:50 on Day 1 and paid at 00:15 on Day 2 appears in Day 2's hour `23`.
-- **Fix:** Validate `limit` strictly (or clamp `Math.max(..., 1)` after checking `Number.isFinite`), and document the cross-midnight behavior or query `hourly` orders by `order.createdAt`.
+#### BUG-024: No magic-byte verification on image uploads
+- **File:** `backend/src/middleware/upload.js:12-15`
+- **Issue:** Trusts the client-supplied `file.mimetype` header (relies on Cloudinary to reject disguised non-image files).
+- **Fix:** Inspect the buffer's magic bytes (JPEG/PNG/WebP/GIF) before uploading to Cloudinary.
 - [ ] Fixed
 
-### BUG-030: Missing `sessions` date indexes and orphaned Cloudinary images
-- **Severity:** Low
-- **Files:** `backend/src/models/Session.js`, `backend/src/controllers/menuItemController.js` (`updateMenuItem`, `deleteMenuItem`)
-- **What's wrong:** `sessions` has no index on `{ status: 1, paidAt: 1 }` or `{ status: 1, closedAt: 1 }` for analytics/walkout date queries. Updating or deleting menu items leaves old uploaded image files orphaned in Cloudinary.
-- **Fix:** Add both compound indexes to `Session.js` and optionally store `imagePublicId` to delete old Cloudinary assets on replace/delete.
+#### BUG-025: `changePassword` missing null-admin guard
+- **File:** `backend/src/controllers/authController.js:51-52`
+- **Issue:** Crashes with `500` if the account is deleted between `protectAdmin` and `Admin.findById`.
+- **Fix:** Check `if (!admin) throw new ApiError(401, ...)`.
 - [ ] Fixed
 
-### BUG-031: `/api/health` is rate-limited and CORS allows only one origin
-- **Severity:** Low
-- **File:** `backend/src/app.js:42-45`, `backend/src/app.js:61-77`
-- **What's wrong:** `/api/health` sits under the global 300/15m rate limiter (harmless for a single 30s health check, less ideal behind multi-node probes). `cors()` accepts only one `CLIENT_URL` string (no comma-separated preview/staging origins).
-- **Fix:** Register `/api/health` before the rate limiter and optionally parse comma-separated `CLIENT_URL` origins.
+#### BUG-026: Bcrypt 72-byte truncation and `seedAdmin` max length
+- **Files:** `backend/src/validators/authValidator.js:13`, `backend/src/scripts/seedAdmin.js:13`
+- **Issue:** Validates UTF-16 `.length` rather than UTF-8 byte length. **Verified** with `bcryptjs`: 18 emoji (36 chars, 72 bytes) + `"AAAA"` matches + `"BBBB"`. `seedAdmin.js` also lacks a max-length check.
+- **Fix:** Check `Buffer.byteLength(password, "utf8") <= 72` in both places.
 - [ ] Fixed
 
-### BUG-032: Environment readiness, testing, and git hygiene
-- **Severity:** Low
-- **Files:** `backend/.env`, `backend/package.json`, `backend/package-lock.json`, git working tree
-- **Items observed:**
-  - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` are all empty (`onlinePaymentsEnabled: false`; online payments & webhooks return `503`).
-  - `CLIENT_URL` is currently localhost (update to your production URL before printing QR codes, since QR codes embed `CLIENT_URL`).
-  - `TRUST_PROXY` is unset (defaults to `0`; set to `1` behind nginx/load balancer).
-  - `NODE_ENV` is `development`.
-  - No automated test suite exists (`package.json` scripts are only `dev`, `start`, `seed:admin`, `seed:demo`).
-  - `package-lock.json` pins `multer` `1.4.5-lts.2` (no `npm audit` could be run offline).
-  - 13 modified and 5 untracked files are currently uncommitted in git (`analyticsController.js`, `ebillController.js`, `billPdf.js`, `dateRange.js`, `Dockerfile`, `docker-compose.yml`, `seedDemo.js`, etc.).
-- [ ] Addressed / tracked
+#### BUG-027: Duplicate `menuItemId` lines bypass `max: 20` per order
+- **File:** `backend/src/validators/orderValidator.js:15`
+- **Issue:** Repeating the same `menuItemId` on multiple lines allows up to 600 units in a single order (`30` lines × `20`).
+- **Fix:** Enforce a combined per-dish quantity cap (or reject/merge duplicate `menuItemId` entries).
+- [ ] Fixed
+
+#### BUG-028: No `perTableLimiter` on bill and coupon routes
+- **File:** `backend/src/routes/sessionRoutes.js:39-44`
+- **Issue:** `/me/coupon`, `/me/request-bill`, `/me/cancel-bill`, and `/me/pay-at-counter` lack per-table throttling.
+- **Fix:** Add `perTableLimiter` middleware to these routes.
+- [ ] Fixed
+
+#### BUG-029: `cloudinaryImage` regex ignores cloud name and query strings
+- **File:** `backend/src/utils/cloudinaryImage.js:10`
+- **Issue:** **Verified** that it matches `https://res.cloudinary.com/other-account/image/upload/v1/scandine/menu/abc123.jpg` and fails to match URLs containing `?` query strings (e.g., `?v=2`).
+- **Fix:** Match against `env.cloudinaryCloudName` (escaped) and allow optional query strings.
+- [ ] Fixed
+
+#### BUG-030: `payOnlineMandatory` ignores missing `RAZORPAY_WEBHOOK_SECRET`
+- **File:** `backend/src/controllers/settingsController.js:19-21`
+- **Issue:** Allows enabling mandatory online payment even when `RAZORPAY_WEBHOOK_SECRET` is unset (closed-tab payments won't auto-confirm).
+- **Fix:** Require (or warn on) missing `RAZORPAY_WEBHOOK_SECRET` before enabling `payOnlineMandatory`.
+- [ ] Fixed
+
+#### BUG-031: `env.js` parsing edge cases and weak placeholder blocklist
+- **Files:** `backend/src/config/env.js:21-46`, `backend/src/utils/qr.js:10`
+- **Issue:** **Verified** `CLIENT_URL=" , "` leaves `env.clientUrl === undefined`, crashing `qr.js`. `TRUST_PROXY=true` evaluates via `Number("true")` to `NaN` and silently becomes `0`. `PLACEHOLDER_SECRETS` only blocks 4 exact strings.
+- **Fix:** Throw (or fall back to default) when `clientUrls.length === 0`, parse boolean `TRUST_PROXY` explicitly or reject non-numeric values, and broaden secret strength checks.
+- [ ] Fixed
+
+#### BUG-032: Phone validation rejects international numbers
+- **File:** `backend/src/validators/sessionValidator.js:15`
+- **Issue:** Only accepts 10-digit Indian mobile numbers starting with `6–9` (fine if India-only; note `.env.example` shows `+15555555555`).
+- **Fix:** Confirm whether India-only is intended; otherwise relax to E.164 or country-configurable validation.
+- [ ] Fixed
+
+#### BUG-033: Unrestricted `billPrefix` characters
+- **File:** `backend/src/validators/settingsValidator.js:25`
+- **Issue:** Accepts `/`, `\`, spaces, and non-Latin characters (stripped in download filenames, rendered as `?` in PDFs).
+- **Fix:** Restrict `billPrefix` with a regex like `/^[A-Za-z0-9_-]+$/`.
+- [ ] Fixed
+
+#### BUG-034: Phone-only session rejoin trade-off
+- **File:** `backend/src/controllers/sessionController.js:79-83`
+- **Issue:** Anyone holding a table's `qrToken` and another diner's phone number receives a customer token for that guest (name is ignored).
+- **Fix:** Acknowledge as an intentional UX trade-off for no-signup QR dining, or require an extra short table PIN / join code if stricter isolation is needed.
+- [ ] Fixed
+
+### Error Handling, PDFs, Config & Maintainability
+
+#### BUG-035: `verifyRazorpayPayment` null `session` dereference
+- **File:** `backend/src/controllers/paymentController.js:168`
+- **Issue:** If `result.outcome === "already"` and `session` is `null`, accessing `session.paymentStatus` throws `TypeError` (`500`).
+- **Fix:** Guard `if (!session)` and return a clean `404`/`409`.
+- [ ] Fixed
+
+#### BUG-036: Sync PDF render errors after headers sent
+- **File:** `backend/src/controllers/ebillController.js:35-42`
+- **Issue:** If `renderBillPdf()` throws synchronously after `doc.pipe(res)` starts streaming, `errorHandler` attempts to send JSON and hits `ERR_HTTP_HEADERS_SENT`.
+- **Fix:** Catch synchronous render errors, destroy `res`, and log instead of forwarding to `errorHandler` once headers are sent.
+- [ ] Fixed
+
+#### BUG-037: PDF layout quirks on long bills and long names
+- **Files:** `backend/src/utils/billPdf.js:158-161`, `backend/src/controllers/tableController.js:98-101`
+- **Issue:** `bottomLimit` reserves `200pt` on *every* page, leaving the bottom third of intermediate pages blank on long bills. On the QR PDF, an 80-character `restaurantName` at `fontSize(26)` can wrap into `Table N` at fixed `y = 150`.
+- **Fix:** Only reserve totals space when near the end of the item loop (or tighten spacing), and measure/position `Table N` relative to `doc.y`.
+- [ ] Fixed
+
+#### BUG-038: `createCoupon` does not clear `maxDiscount` for `flat` coupons
+- **File:** `backend/src/controllers/couponController.js:25-29`
+- **Issue:** Unlike `updateCoupon()`, `flat` coupons can persist an unused `maxDiscount` on creation.
+- **Fix:** Set `maxDiscount: null` when `type === "flat"` in `createCoupon` as well.
+- [ ] Fixed
+
+#### BUG-039: `getOrCreatePayment` `3.2s` wait window is short
+- **File:** `backend/src/controllers/paymentController.js:40-50`
+- **Issue:** `8 × 400ms` (`3.2s`) returns `409` if Razorpay takes slightly longer than 3.2s to respond to the first tap.
+- **Fix:** Increase wait attempts/backoff modestly (e.g., up to ~8–10s).
+- [ ] Fixed
+
+#### BUG-040: `getTopItems` nondeterministic dish `name` and `isVeg`
+- **File:** `backend/src/controllers/analyticsController.js:126-136`
+- **Issue:** The `orders` query has no `.sort()`, so if a dish is renamed or toggled veg/non-veg mid-range, the displayed label depends on DB order.
+- **Fix:** Sort by `createdAt: -1` (latest first) or enrich from current `MenuItem` records.
+- [ ] Fixed
+
+#### BUG-041: Admin list endpoint pagination and sort gaps
+- **Files:**
+  - `backend/src/controllers/adminSessionController.js:33-45`
+  - `backend/src/controllers/kitchenController.js:49-52`
+  - `backend/src/controllers/adminPaymentController.js:16-20`
+- **Issue:**
+  - `getSessions`: unknown `?status=` silently defaults to `"unpaid"`; omits `total`/`page`/`limit` pagination metadata and `closedAt`; `unpaid` sorts by `createdAt` instead of `billRequestedAt`.
+  - `getOrders`: no pagination; mixed `?status=placed,served` sets `isHistory = false` and returns the oldest `served` orders.
+  - `getPaymentsToReview`: hardcoded `.limit(100)` with no pagination or `{ needsReview: 1, createdAt: -1 }` index.
+- **Fix:** Validate `?status=`, add pagination metadata & `closedAt`, separate live vs history sort/pagination, and add the review index.
+- [ ] Fixed
+
+#### BUG-042: `db.js` listeners and Cloudinary upload timeout missing
+- **Files:** `backend/src/config/db.js:8`, `backend/src/controllers/uploadController.js:21-30`
+- **Issue:** `db.js` attaches no `error` / `disconnected` listeners after startup; `upload_stream` configures no timeout.
+- **Fix:** Add connection lifecycle listeners in `db.js` and pass a `timeout` option to Cloudinary `upload_stream`.
+- [ ] Fixed
+
+#### BUG-043: Minor schema constraints, indexes, and `round2` extreme edge
+- **Files:** `backend/src/models/Session.js`, `backend/src/models/Coupon.js`, `backend/src/models/CouponUsage.js`, `backend/src/models/MenuItem.js`, `backend/src/models/Payment.js`, `backend/src/utils/money.js:8-11`
+- **Issue:**
+  - `Session.billNumber` lacks a unique partial index.
+  - `Session` lacks `{ status: 1, createdAt: -1 }` for filtered listing.
+  - `CouponUsage` lacks a unique `{ coupon: 1, session: 1 }` index.
+  - `Coupon.usedCount` and `MenuItem.prepTime` lack `min: 0`.
+  - `Payment` lacks `{ needsReview: 1, createdAt: -1 }`.
+  - **Verified:** `round2(1e21)` returns `0` (harmless for realistic bills).
+- **Fix:** Add the missing schema indexes/constraints; guard scientific-notation inputs in `round2` if desired.
+- [ ] Fixed
+
+#### BUG-044: Counter payment record silently dropped on DB error
+- **File:** `backend/src/utils/payment.js:64-74`
+- **Issue:** If `Payment.create()` throws inside `safely()`, the session remains `paid` with no `Payment` record and analytics `paymentSplit` won't sum to `totals.revenue`.
+- **Fix:** Emit an admin alert (or persist inside a MongoDB transaction alongside claiming the session).
+- [ ] Fixed
+
+#### BUG-045: Zero-price-only order deadlock
+- **Files:** `backend/src/utils/billing.js:136-138`, `backend/src/controllers/billController.js:173-175`, `backend/src/controllers/adminSessionController.js:139-141`
+- **Issue:** If a dish has `price: 0` and is the only item ordered, `freezeBill()` allows freezing (`chargeableCount === 1`), while `payAtCounter()` and `markPaid()` both reject it because `billSnapshot.subtotal <= 0`.
+- **Fix:** Disallow `price: 0` if not intended, or allow settling complimentary `chargeableCount > 0` bills cleanly (or treat them as closable by staff).
+- [ ] Fixed
+
+#### BUG-046: Missing test suite and legacy `multer` `1.x`
+- **File:** `backend/package.json`
+- **Issue:** No automated test suite exists (only `dev`, `start`, `seed:admin`, `seed:demo` scripts). Installed `multer` is `1.4.5-lts.2` (legacy `1.x` line; `npm audit` could not be run offline).
+- **Fix:** Run `npm audit` when online, plan upgrading `multer`, and add integration tests covering billing, payments, webhooks, and concurrency races.
+- [ ] Fixed
 
 ---
 
-## Known Limitations Already Documented in `README.MD`
-- A single-use coupon applied on two tables simultaneously can be redeemed twice (expanded in [BUG-012](#bug-012-coupon-limits-not-enforced-atomically-at-settlement)).
-- Bill PDFs print the current restaurant name and GSTIN rather than a historical snapshot from bill time.
-- Hindi/non-Latin item names render as `?` in PDFs until a Noto font is embedded.
+## Already Fixed From Previous Audit (2026-12-29)
 
----
-
-## Live Atlas Snapshot (Read-Only Check)
-- **Database:** `scandine` on MongoDB Atlas (`8.0.40-patch-1d3ae863dea`), connected successfully.
-- **Counts:** `settings: 1`, `admins: 1` (owner), `categories: 5`, `menuitems: 19` (18 available), `tables: 8` (all active), `coupons: 2`, `orders: 0`, `sessions: 0`.
-- **Not yet created:** `payments`, `couponusages`, `counters` (so BUG-001 has not created a bad index in Atlas yet).
-- **Smoke-tested read-only routes:** `/api/health` (200), `/api/menu` (200, 5 categories / 19 items), `/api/settings/public` (200), `/api/tables/nonexistenttoken` (404), `/api/admin/orders` unauth (401), `/api/sessions/me` unauth (401), `/api/does-not-exist` (404).
-- **Not run:** Write/mutating flows against Atlas (to avoid polluting your DB) and `npm audit` (no network access).
+The following items from the prior `BUG.md` are now fixed in the current codebase:
+- `Payment.razorpayPaymentId` / `razorpayOrderId` partial unique indexes (and open `{ session, amount }` partial index) in `Payment.js`.
+- Razorpay webhook `order_id`, `currency`, `status`, `!session`, `11000`, and duplicate captured payment (`extra` review doc) handling.
+- `verifyRazorpayPayment()` capture-status verification via `razorpay.payments.fetch()`.
+- `razorpaySignature.js` strict 64-char hex regex check.
+- `getSessions()` `amountDue` fix for zero-total frozen bills and `unpaidAmount` field.
+- `cancelBill()` resets `payPreference: null`.
+- `findOrCreateOpenSession()` checks `!table`, `isActive: true`, and emits `table:statusChanged`.
+- `Settings` singleton unique partial index.
+- `httpUrl()` validation, raster `ALLOWED_TYPES` filter in `upload.js`, and ObjectId regex on `getMenuItems` `category`.
+- Admin user management APIs, `change-password`, `passwordChangedAt` HTTP check, and required `SEED_ADMIN_PASSWORD`.
+- `JWT_SECRET` production length/placeholder check and explicit `HS256` algorithm enforcement.
+- `toPdfText()` sanitization on QR PDF, `doc.on("error")` handlers, counter mode labels on bill PDF, and long label shortening.
+- `docker-compose.yml` pins `NODE_ENV: production`, `PORT: 5000`, and supports `DOCKER_MONGO_URI`.
+- `Session` `{ status, paidAt }` / `{ status, closedAt }` indexes and Cloudinary image cleanup helper.
+- `/api/health` moved above the global rate limiter; multi-origin `CLIENT_URL` support added.
+- `analyticsController.js` `?limit=0` fix and documented cross-midnight hourly bucketing.
+- `round2()` fixed for normal amounts (e.g. `round2(35.855) === 35.86`).
 
 ---
 
 ## Recommended Fix Order
-1. **Before running any payment test:** BUG-001 (`Payment.js` partial unique index).
-2. **Before real orders/billing:** BUG-002, BUG-003, BUG-004, BUG-005, BUG-011, BUG-013, BUG-015, BUG-017.
-3. **Before enabling Razorpay:** BUG-006, BUG-007, BUG-008, BUG-009, BUG-012, BUG-020, and set Razorpay env vars.
-4. **Before production launch:** BUG-016, BUG-018, BUG-019, BUG-023, BUG-026, BUG-032 + add automated integration tests.
+1. **Fix first (correctness & uptime):** BUG-001, BUG-002, BUG-003, BUG-004, BUG-005, BUG-006.
+2. **Fix next (auth, coupons & order atomicity):** BUG-007, BUG-008, BUG-009, BUG-010, BUG-011.
+3. **Then minor hardening & tests:** BUG-012 through BUG-046, prioritizing TOCTOU fixes (BUG-012–015), `couponValidator` ISO date fix (BUG-022), `loginLimiter` order (BUG-023), `env.js` validation (BUG-031), and automated integration tests (BUG-046).

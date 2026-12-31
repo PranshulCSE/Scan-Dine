@@ -19,9 +19,12 @@ for (const name of requiredVars) {
 // A weak or copied-from-the-example secret lets anyone forge login tokens.
 // In production we refuse to start with one.
 const PLACEHOLDER_SECRETS = ["change-this-to-a-long-random-string", "changeme", "secret", "your-secret"];
+// Exact copies are blocked, and so are obvious placeholder words anywhere in the secret
+const looksLikePlaceholder = (secret) =>
+  PLACEHOLDER_SECRETS.includes(secret.toLowerCase()) || /placeholder|change[-_]?me|change-this|replace[-_]?me|your[-_]|example/i.test(secret);
 if (process.env.NODE_ENV === "production") {
   const secret = process.env.JWT_SECRET;
-  if (secret.length < 32 || PLACEHOLDER_SECRETS.includes(secret.toLowerCase())) {
+  if (secret.length < 32 || looksLikePlaceholder(secret)) {
     throw new Error("JWT_SECRET is too weak for production. Use a random string of at least 32 characters.");
   }
 }
@@ -31,6 +34,18 @@ const clientUrls = (process.env.CLIENT_URL || "http://localhost:5173")
   .split(",")
   .map((url) => url.trim().replace(/\/$/, ""))
   .filter(Boolean);
+if (clientUrls.length === 0) clientUrls.push("http://localhost:5173"); // e.g. CLIENT_URL=" , " gave nothing
+
+// TRUST_PROXY must be a number (0, 1, 2...) or true/false. "true" used to become NaN -> 0 silently.
+const parseTrustProxy = (raw) => {
+  if (raw === undefined || raw === "" || raw === "false") return 0;
+  if (raw === "true") return 1;
+  const count = Number(raw);
+  if (!Number.isInteger(count) || count < 0) {
+    throw new Error(`TRUST_PROXY must be a whole number (0, 1, 2...), "true" or "false". Got: ${raw}`);
+  }
+  return count;
+};
 
 export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
@@ -43,7 +58,7 @@ export const env = {
 
   // How many reverse proxies (nginx, load balancer) sit in front of the app.
   // Needed so rate limiting sees the real customer IP. 0 = no proxy (local development).
-  trustProxy: Number(process.env.TRUST_PROXY) || 0,
+  trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
 
   // Cloudinary (image storage). Optional: without these, image upload is disabled.
   cloudinaryCloudName: process.env.CLOUDINARY_CLOUD_NAME,
