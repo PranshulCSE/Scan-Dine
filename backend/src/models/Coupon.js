@@ -25,7 +25,7 @@ const couponSchema = new mongoose.Schema(
     expiryDate: { type: Date, default: null }, // null = never expires
 
     usageLimit: { type: Number, default: null }, // total uses allowed (null = unlimited)
-    usedCount: { type: Number, default: 0 },
+    usedCount: { type: Number, default: 0, min: 0 },
     perUserLimit: { type: Number, default: 1 }, // how many times one phone number can use it
 
     isActive: { type: Boolean, default: true },

@@ -18,7 +18,7 @@ const menuItemSchema = new mongoose.Schema(
     isAvailable: { type: Boolean, default: true }, // admin can switch off when sold out
     isBestseller: { type: Boolean, default: false },
 
-    prepTime: { type: Number, default: 15 }, // approx. minutes to prepare
+    prepTime: { type: Number, default: 15, min: 0 }, // approx. minutes to prepare
   },
   { timestamps: true }
 );

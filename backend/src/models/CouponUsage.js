@@ -15,5 +15,7 @@ const couponUsageSchema = new mongoose.Schema(
 
 // To count "how many times did this phone use this coupon?" quickly
 couponUsageSchema.index({ coupon: 1, phone: 1 });
+// One usage record per coupon and bill (a bill is paid only once)
+couponUsageSchema.index({ coupon: 1, session: 1 }, { unique: true });
 
 export const CouponUsage = mongoose.model("CouponUsage", couponUsageSchema);
