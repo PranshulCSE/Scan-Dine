@@ -47,5 +47,7 @@ paymentSchema.index(
   { unique: true, partialFilterExpression: { mode: "razorpay", status: "created" } }
 );
 paymentSchema.index({ session: 1 });
+// The admin "needs a check" list, newest first
+paymentSchema.index({ needsReview: 1, createdAt: -1 });
 
 export const Payment = mongoose.model("Payment", paymentSchema);

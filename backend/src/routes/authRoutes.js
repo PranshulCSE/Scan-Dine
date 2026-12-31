@@ -22,7 +22,17 @@ const loginLimiter = rateLimit({
 });
 
 router.post("/login", loginLimiter, validate(loginSchema), login);
+
+// Change-password has its own limit, counted per LOGGED-IN admin (not per IP), so it cannot lock out logins.
+const changePasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => String(req.admin?._id || req.ip),
+  message: { success: false, message: "Too many password changes. Try again after 15 minutes." },
+});
 router.get("/me", protectAdmin, getMe);
-router.post("/change-password", loginLimiter, protectAdmin, validate(changePasswordSchema), changePassword);
+router.post("/change-password", protectAdmin, changePasswordLimiter, validate(changePasswordSchema), changePassword);
 
 export default router;

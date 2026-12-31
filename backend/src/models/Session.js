@@ -86,5 +86,9 @@ sessionSchema.index({ paymentStatus: 1, status: 1 });
 // Reports: "bills paid between two dates" and "tables closed between two dates"
 sessionSchema.index({ status: 1, paidAt: 1 });
 sessionSchema.index({ status: 1, closedAt: 1 });
+// Filtered lists of sessions, newest first
+sessionSchema.index({ status: 1, createdAt: -1 });
+// Two sessions can never share a bill number (only sessions that already have one are checked)
+sessionSchema.index({ billNumber: 1 }, { unique: true, partialFilterExpression: { billNumber: { $type: "string" } } });
 
 export const Session = mongoose.model("Session", sessionSchema);
