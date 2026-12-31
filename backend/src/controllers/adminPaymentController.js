@@ -16,7 +16,7 @@ export const getPaymentsToReview = asyncHandler(async (req, res) => {
   const payments = await Payment.find({ needsReview: true })
     .select("-razorpaySignature")
     .sort({ createdAt: -1 })
-    .limit(100)
+    .limit(Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 200))
     .lean();
 
   // Add the table number so staff know where the customer sat
@@ -45,14 +45,25 @@ export const getPaymentsToReview = asyncHandler(async (req, res) => {
 // PATCH /api/admin/payments/:id/resolve   Body: { note }
 // Staff write what they did (for example "refunded on Razorpay"), and it leaves the list.
 export const resolvePayment = asyncHandler(async (req, res) => {
-  const payment = await Payment.findById(req.params.id);
-  if (!payment) throw new ApiError(404, "Payment not found");
-  if (!payment.needsReview) throw new ApiError(409, "This payment is already resolved.");
-
-  // Keep the old reason and add what was done, so the history is not lost
-  payment.note = `${payment.note} | Resolved by ${req.admin.name}: ${req.body.note}`.trim();
-  payment.needsReview = false;
-  await payment.save();
+  // One atomic update: it works only while the payment still needs a check, so two staff members
+  // resolving it at the same moment do not overwrite each other's note.
+  const resolved = await Payment.findOneAndUpdate(
+    { _id: req.params.id, needsReview: true },
+    [
+      {
+        $set: {
+          needsReview: false,
+          note: { $trim: { input: { $concat: ["$note", " | Resolved by ", req.admin.name, ": ", req.body.note] } } },
+        },
+      },
+    ],
+    { new: true }
+  );
+  if (!resolved) {
+    const exists = await Payment.exists({ _id: req.params.id });
+    if (!exists) throw new ApiError(404, "Payment not found");
+    throw new ApiError(409, "This payment is already resolved.");
+  }
 
   sendResponse(res, 200, null, "Marked as resolved");
 });

@@ -5,6 +5,7 @@ import { Admin } from "../models/Admin.js";
 import { ApiError } from "../utils/ApiError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendResponse } from "../utils/sendResponse.js";
+import { disconnectAdmin } from "../socket/index.js";
 
 // Never send the password hash to the browser
 const view = (admin) => ({
@@ -56,11 +57,31 @@ export const updateAdminUser = asyncHandler(async (req, res) => {
     await assertAnotherOwnerRemains(admin._id);
   }
 
+  const before = { role: admin.role, isActive: admin.isActive };
+
   if (name !== undefined) admin.name = name;
   if (role !== undefined) admin.role = role;
   if (isActive !== undefined) admin.isActive = isActive;
   if (password !== undefined) await admin.setPassword(password); // also logs that person out everywhere
   await admin.save();
+
+  // Checked again AFTER saving: two owners may have disabled/demoted each other at the same moment.
+  // If no active owner is left, undo this change.
+  const wasActiveOwner = before.role === "owner" && before.isActive;
+  const isActiveOwnerNow = admin.role === "owner" && admin.isActive;
+  if (wasActiveOwner && !isActiveOwnerNow) {
+    const owners = await Admin.countDocuments({ role: "owner", isActive: true });
+    if (owners === 0) {
+      admin.role = before.role;
+      admin.isActive = before.isActive;
+      await admin.save();
+      throw new ApiError(400, "There must always be at least one active owner.");
+    }
+  }
+
+  // Close the live dashboard connections of this account
+  if (isActive === false) await disconnectAdmin(admin._id);
+  else if (password !== undefined) await disconnectAdmin(admin._id, { onlyTokensBefore: Date.now() });
 
   sendResponse(res, 200, view(admin), "Account updated");
 });

@@ -125,7 +125,8 @@ export const getTopItems = asyncHandler(async (req, res) => {
 
   const sessions = await getPaidSessions(range);
   const orders = await Order.find({ session: { $in: sessions.map((s) => s._id) }, status: { $ne: "cancelled" } })
-    .select("items")
+    .select("items createdAt")
+    .sort({ createdAt: -1 }) // newest first: the name and veg label come from the latest order
     .lean();
 
   // Add up every dish across all orders

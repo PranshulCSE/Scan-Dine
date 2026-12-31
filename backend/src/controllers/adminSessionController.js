@@ -10,7 +10,7 @@ import { ApiError } from "../utils/ApiError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendResponse } from "../utils/sendResponse.js";
 import { round2 } from "../utils/money.js";
-import { buildBill, freezeBill } from "../utils/billing.js";
+import { buildBill, freezeBill, supersedeOpenOnlinePayments } from "../utils/billing.js";
 import { settleSession } from "../utils/payment.js";
 import { disconnectSessionLater, emitToAdmins, emitToSession } from "../socket/index.js";
 
@@ -30,7 +30,11 @@ const minutesSince = (date) => (date ? Math.floor((Date.now() - new Date(date).g
 
 // GET /api/admin/sessions?status=unpaid|active|bill_requested|paid|walkout
 export const getSessions = asyncHandler(async (req, res) => {
-  const key = Object.hasOwn(FILTERS, req.query.status) ? req.query.status : "unpaid";
+  // An unknown filter is an error (it used to quietly show the unpaid list)
+  if (req.query.status !== undefined && !Object.hasOwn(FILTERS, req.query.status)) {
+    throw new ApiError(400, `Unknown status filter. Use one of: ${Object.keys(FILTERS).join(", ")}`);
+  }
+  const key = req.query.status || "unpaid";
 
   // Unpaid: oldest first (they wait the longest). Others: newest first.
   // ?limit= (default 100, max 200) and ?page= (starts at 1) for long lists like paid / walkout
@@ -38,7 +42,7 @@ export const getSessions = asyncHandler(async (req, res) => {
   const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
 
   const sessions = await Session.find({ ...FILTERS[key] })
-    .sort(key === "unpaid" ? { createdAt: 1 } : { updatedAt: -1 })
+    .sort(key === "unpaid" ? { billRequestedAt: 1, createdAt: 1 } : { updatedAt: -1 })
     .skip((page - 1) * limit)
     .limit(limit)
     .lean();
@@ -83,6 +87,7 @@ export const getSessions = asyncHandler(async (req, res) => {
       minutesSinceBillRequested: waiting,
       isOverdue: waiting !== null && waiting >= OVERDUE_MINUTES && session.paymentStatus === "unpaid",
       paidAt: session.paidAt,
+      closedAt: session.closedAt,
       billNumber: session.billNumber,
       closeNote: session.closeNote,
     };
@@ -121,6 +126,7 @@ export const getSessionDetail = asyncHandler(async (req, res) => {
 // and also for tables that did not (the bill is created on the spot).
 export const markPaid = asyncHandler(async (req, res) => {
   let couponProblem = null;
+  let frozenNow = false; // did THIS request move an active table to bill_requested?
   let session = await Session.findById(req.params.id);
   if (!session) throw new ApiError(404, "Session not found");
 
@@ -132,6 +138,7 @@ export const markPaid = asyncHandler(async (req, res) => {
     const frozen = await freezeBill(session);
     session = frozen.session;
     couponProblem = frozen.couponProblem;
+    frozenNow = true;
   }
 
   // Every order was cancelled: there is no money to take. Close the table instead.
@@ -141,6 +148,15 @@ export const markPaid = asyncHandler(async (req, res) => {
 
   const result = await settleSession({ session, mode: req.body.mode, receivedBy: req.admin._id });
   if (!result.claimed) {
+    // We froze the table just now but could not take the money: show the table as "bill requested" again
+    if (frozenNow) {
+      const table = await Table.findOneAndUpdate(
+        { _id: session.table, currentSession: session._id },
+        { status: "bill_requested" },
+        { new: true }
+      );
+      if (table) emitToAdmins("table:statusChanged", { tableId: table._id, tableNumber: table.tableNumber, status: "bill_requested" });
+    }
     throw new ApiError(409, "This bill was just paid or changed by someone else. Please refresh.");
   }
 
@@ -200,6 +216,8 @@ export const closeSession = asyncHandler(async (req, res) => {
     { new: true }
   );
   if (!closed) throw new ApiError(409, "This session just changed. Please refresh.");
+  // The table is closed: online payments that were still open for it must not be used any more
+  await supersedeOpenOnlinePayments(closed._id);
 
   const table = await Table.findOneAndUpdate(
     { _id: closed.table, currentSession: closed._id },
