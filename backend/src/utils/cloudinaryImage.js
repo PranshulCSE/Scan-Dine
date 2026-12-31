@@ -4,10 +4,18 @@
 // If anything goes wrong we only log it: the dish change itself must never fail because of this.
 
 import cloudinary, { isCloudinaryConfigured } from "../config/cloudinary.js";
+import { env } from "../config/env.js";
 
 // https://res.cloudinary.com/<cloud>/image/upload/v123/scandine/menu/abc123.jpg  ->  "scandine/menu/abc123"
 const publicIdFromUrl = (url) => {
-  const match = /^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/(?:[^/]+\/)*?(scandine\/menu\/[^/.]+)\.[a-z0-9]+$/i.exec(url || "");
+  if (!url || !env.cloudinaryCloudName) return null;
+  // Only OUR cloud (the cloud name is escaped), optional version folder, optional ?query string
+  const cloud = env.cloudinaryCloudName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `^https://res\\.cloudinary\\.com/${cloud}/image/upload/(?:[^/]+/)*?(scandine/menu/[^/.?#]+)\\.[a-z0-9]+(?:\\?.*)?$`,
+    "i"
+  );
+  const match = pattern.exec(url);
   return match ? match[1] : null;
 };
 

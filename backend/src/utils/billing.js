@@ -135,6 +135,8 @@ export const buildBill = async (session, frozenSnapshot = null) => {
 export const freezeBill = async (session) => {
   const { bill, coupon, couponProblem, chargeableCount } = await buildBill(session);
   if (chargeableCount === 0) throw new ApiError(400, "There are no orders on this table yet, so there is nothing to bill.");
+  // Only free (Rs. 0) items: nothing can be paid, so the bill could never be settled. Staff close the table instead.
+  if (bill.subtotal <= 0) throw new ApiError(400, "Your bill is Rs. 0 (only free items). Please ask the staff to close the table.");
 
   // The update works ONLY if the session is still "active" AND its billVersion is exactly
   // what we read. billVersion goes up whenever an order is added or cancelled, so if anything
@@ -170,7 +172,7 @@ export const refreshFrozenBill = async (sessionId) => {
     const session = await Session.findById(sessionId);
     if (!session || session.status !== "bill_requested") return;
 
-    const { bill, coupon } = await buildBill(session, session.billSnapshot);
+    const { bill, coupon, couponProblem } = await buildBill(session, session.billSnapshot);
 
     const updated = await Session.findOneAndUpdate(
       { _id: session._id, status: "bill_requested", billVersion: session.billVersion ?? 0 },
@@ -184,19 +186,35 @@ export const refreshFrozenBill = async (sessionId) => {
     );
     if (!updated) continue; // something changed while we calculated: try again
 
+    // The amount changed: online payments that were started for the old amount are no longer valid
+    if (bill.total !== session.billSnapshot.total) await supersedeOpenOnlinePayments(session._id, bill.total);
+
     const table = await Table.findById(session.table).select("tableNumber");
-    emitToSession(session._id, "bill:updated", { billSnapshot: bill, couponCode: updated.couponCode });
-    emitToAdmins("bill:updated", { sessionId: session._id, tableNumber: table ? table.tableNumber : null, total: bill.total });
+    // couponProblem tells the guest and the staff when a coupon was removed from the bill
+    emitToSession(session._id, "bill:updated", { billSnapshot: bill, couponCode: updated.couponCode, couponProblem });
+    emitToAdmins("bill:updated", {
+      sessionId: session._id,
+      tableNumber: table ? table.tableNumber : null,
+      total: bill.total,
+      couponProblem,
+    });
     return;
   }
+
+  // All 5 tries lost the race. Do not fail silently: the staff must check this table.
+  console.error(`[billing] could not refresh the frozen bill of session ${sessionId}`);
+  emitToAdmins("bill:refreshFailed", { sessionId });
 };
 
 // Online payments that were started for an OLD bill amount can no longer be applied.
 // We mark them "failed" so a new payment can be started for the new amount.
 // (If the customer still pays the old one, confirmOnlinePayment flags it for staff review.)
-export const supersedeOpenOnlinePayments = async (sessionId) => {
+export const supersedeOpenOnlinePayments = async (sessionId, keepAmount = null) => {
+  const filter = { session: sessionId, mode: "razorpay", status: "created" };
+  // Payments for the NEW amount (keepAmount) are still valid and must not be touched
+  if (keepAmount !== null) filter.amount = { $ne: keepAmount };
   await Payment.updateMany(
-    { session: sessionId, mode: "razorpay", status: "created" },
+    filter,
     { status: "failed", note: "The bill changed before this payment was completed" }
   );
 };

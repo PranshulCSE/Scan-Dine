@@ -35,6 +35,8 @@ const safely = async (label, step) => {
     await step();
   } catch (error) {
     console.error(`[payment] ${label} failed:`, error.message);
+    // The admin must see it: the money is in, but a record or a step is missing
+    emitToAdmins("payment:alert", { label, message: error.message });
   }
 };
 
@@ -50,7 +52,8 @@ const safely = async (label, step) => {
 // MongoDB lets exactly ONE of them win, so a bill is never paid twice.
 export const settleSession = async ({ session, mode, payment = null, receivedBy = null }) => {
   const claimed = await Session.findOneAndUpdate(
-    { _id: session._id, status: "bill_requested", paymentStatus: "unpaid" },
+    // billVersion: the claim fails if the bill was changed after the caller checked its total
+    { _id: session._id, status: "bill_requested", paymentStatus: "unpaid", billVersion: session.billVersion ?? 0 },
     {
       status: "paid",
       paymentStatus: "paid",
@@ -108,6 +111,14 @@ export const settleSession = async ({ session, mode, payment = null, receivedBy 
           session: paidSession._id,
           discountGiven: paidSession.billSnapshot.discount,
         });
+
+        // perUserLimit: two tables of the same phone can pay at the same moment. We count again
+        // after saving and alert the staff if the limit was passed (the guest already paid).
+        const timesUsed = await CouponUsage.countDocuments({ coupon: coupon._id, phone: paidSession.couponPhone });
+        if (timesUsed > coupon.perUserLimit) {
+          console.warn(`[payment] coupon ${code} passed the per-user limit for one phone`);
+          emitToAdmins("coupon:limitExceeded", { code, sessionId: paidSession._id, reason: "perUser" });
+        }
       }
     });
   }

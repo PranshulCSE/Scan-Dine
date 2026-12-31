@@ -153,7 +153,9 @@ export const renderBillPdf = (doc, data) => {
   };
   header();
 
-  const bottomLimit = doc.page.height - doc.page.margins.bottom - 200; // keep room for the totals
+  // Room for the totals is reserved only on the page where the item list ends (see below),
+  // so the other pages are not left blank at the bottom
+  const bottomLimit = doc.page.height - doc.page.margins.bottom - 60;
   for (const item of data.items) {
     // Measure the row first: a long dish name wraps onto several lines. If the row does not fit
     // on this page, start a new page BEFORE drawing, so name and amounts stay on the same line.
