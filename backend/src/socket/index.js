@@ -32,8 +32,14 @@ const authenticate = async (socket, next) => {
       const decoded = verifyToken(token);
       const admin = await Admin.findById(decoded.id);
       if (!admin || !admin.isActive) return next(new Error("Invalid admin account"));
+      // Same rule as the HTTP check: a token from before a password change is no longer valid
+      if (admin.passwordChangedAt && decoded.iat * 1000 < admin.passwordChangedAt.getTime() - 1000) {
+        return next(new Error("Password changed, please login again"));
+      }
 
       socket.data.kind = "admin";
+      socket.data.adminId = String(admin._id);
+      socket.data.iat = decoded.iat;
       return next();
     }
 
@@ -102,3 +108,15 @@ export const closeSocket = () =>
     if (!io) return resolve();
     io.close(() => resolve());
   });
+
+// Disconnects the live dashboard connections of one admin.
+// Used when an account is disabled (all sockets) or its password changes (sockets with older tokens).
+export const disconnectAdmin = async (adminId, { onlyTokensBefore = null } = {}) => {
+  if (!io) return;
+  const sockets = await io.in(ADMIN_ROOM).fetchSockets();
+  for (const socket of sockets) {
+    if (socket.data.adminId !== String(adminId)) continue;
+    if (onlyTokensBefore !== null && socket.data.iat * 1000 >= onlyTokensBefore) continue;
+    socket.disconnect(true);
+  }
+};

@@ -13,6 +13,9 @@ const seed = async () => {
     if (env.seedAdminPassword.length < 8) {
       throw new Error("Set SEED_ADMIN_PASSWORD in your .env file (at least 8 characters), then run this again.");
     }
+    if (Buffer.byteLength(env.seedAdminPassword, "utf8") > 72) {
+      throw new Error("SEED_ADMIN_PASSWORD is too long: bcrypt uses only the first 72 bytes. Use a shorter password.");
+    }
 
     await mongoose.connect(env.mongoUri);
     console.log("Connected to MongoDB");
