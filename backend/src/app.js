@@ -65,13 +65,13 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// A general limit to protect the API from spam. Many guests share one restaurant WiFi (one IP),
-// so this is high; per-table limits protect the important routes (see customerLimiter.js).
+// A general DoS floor to protect the API from floods. Many guests and staff share one restaurant
+// WiFi (one IP), so this stays generous; per-table/per-admin limits protect the sensitive routes.
 app.use(
   "/api",
   rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 3000,
+    max: 10000,
     standardHeaders: true,
     legacyHeaders: false,
     message: { success: false, message: "Too many requests. Please try again later." },

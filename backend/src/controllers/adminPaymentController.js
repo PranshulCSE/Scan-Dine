@@ -10,14 +10,21 @@ import { ApiError } from "../utils/ApiError.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendResponse } from "../utils/sendResponse.js";
 
-// GET /api/admin/payments/review
+// GET /api/admin/payments/review?page=1&limit=100
 // All payments waiting for a human check, newest first.
 export const getPaymentsToReview = asyncHandler(async (req, res) => {
-  const payments = await Payment.find({ needsReview: true })
-    .select("-razorpaySignature")
-    .sort({ createdAt: -1 })
-    .limit(Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 200))
-    .lean();
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 200);
+  const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+
+  const [payments, total] = await Promise.all([
+    Payment.find({ needsReview: true })
+      .select("-razorpaySignature")
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .lean(),
+    Payment.countDocuments({ needsReview: true }),
+  ]);
 
   // Add the table number so staff know where the customer sat
   const sessions = await Session.find({ _id: { $in: payments.map((payment) => payment.session) } })
@@ -39,7 +46,12 @@ export const getPaymentsToReview = asyncHandler(async (req, res) => {
     };
   });
 
-  sendResponse(res, 200, data);
+  sendResponse(res, 200, data, "Success", {
+    page,
+    limit,
+    total,
+    totalPages: Math.ceil(total / limit),
+  });
 });
 
 // PATCH /api/admin/payments/:id/resolve   Body: { note }
@@ -53,7 +65,14 @@ export const resolvePayment = asyncHandler(async (req, res) => {
       {
         $set: {
           needsReview: false,
-          note: { $trim: { input: { $concat: ["$note", " | Resolved by ", req.admin.name, ": ", req.body.note] } } },
+          // $literal prevents names/notes starting with "$" from being read as MongoDB field paths
+          note: {
+            $trim: {
+              input: {
+                $concat: ["$note", " | Resolved by ", { $literal: req.admin.name }, ": ", { $literal: req.body.note }],
+              },
+            },
+          },
         },
       },
     ],

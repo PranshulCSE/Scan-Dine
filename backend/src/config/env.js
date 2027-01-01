@@ -34,7 +34,12 @@ const clientUrls = (process.env.CLIENT_URL || "http://localhost:5173")
   .split(",")
   .map((url) => url.trim().replace(/\/$/, ""))
   .filter(Boolean);
-if (clientUrls.length === 0) clientUrls.push("http://localhost:5173"); // e.g. CLIENT_URL=" , " gave nothing
+if (clientUrls.length === 0) {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("CLIENT_URL must contain at least one valid URL in production.");
+  }
+  clientUrls.push("http://localhost:5173"); // e.g. CLIENT_URL=" , " gave nothing in development
+}
 
 // TRUST_PROXY must be a number (0, 1, 2...) or true/false. "true" used to become NaN -> 0 silently.
 const parseTrustProxy = (raw) => {
