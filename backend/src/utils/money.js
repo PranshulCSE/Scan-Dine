@@ -8,5 +8,7 @@
 export const round2 = (amount) => {
   const number = Number(amount);
   if (!Number.isFinite(number)) return 0;
+  // Numbers this big are already whole numbers in JavaScript; ".toFixed(8)e2" would turn into NaN -> 0
+  if (Math.abs(number) >= 1e15) return number;
   return (Math.round(Number(`${Math.abs(number).toFixed(8)}e2`)) / 100 * Math.sign(number || 1)) || 0; // "|| 0" turns -0 into 0
 };

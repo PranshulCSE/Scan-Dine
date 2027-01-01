@@ -11,7 +11,7 @@ export const getSessionView = async (session) => {
   // Fetch the table and all orders of this session at the same time
   const [table, orders] = await Promise.all([
     Table.findById(session.table).select("tableNumber"),
-    Order.find({ session: session._id })
+    Order.find({ _id: { $in: session.orders || [] } })
       .select("items status orderTotal placedBy.name createdAt")
       .sort({ createdAt: 1 })
       .lean(),
