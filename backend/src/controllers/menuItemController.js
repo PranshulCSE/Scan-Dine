@@ -55,23 +55,23 @@ export const createMenuItem = asyncHandler(async (req, res) => {
 export const updateMenuItem = asyncHandler(async (req, res) => {
   if (req.body.category) await ensureCategoryExists(req.body.category);
 
-  // The old photo and category are needed to clean up / undo if something changed in between
-  const old = await MenuItem.findById(req.params.id).select("image category").lean();
-
-  const item = await MenuItem.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true });
-  if (!item) throw new ApiError(404, "Menu item not found");
+  // Capture the exact document from BEFORE this update atomically (avoids image/category races)
+  const old = await MenuItem.findByIdAndUpdate(req.params.id, req.body, { new: false, runValidators: true }).lean();
+  if (!old) throw new ApiError(404, "Menu item not found");
 
   // The category may have been deleted while we were saving: put the old category back
-  if (!(await Category.exists({ _id: item.category }))) {
-    if (old) await MenuItem.updateOne({ _id: item._id }, { category: old.category });
+  const newCategory = req.body.category || old.category;
+  if (req.body.category && !(await Category.exists({ _id: newCategory }))) {
+    await MenuItem.updateOne({ _id: old._id }, { category: old.category });
     throw new ApiError(400, "Selected category does not exist");
   }
 
-  // Delete the old photo only if no dish still uses it (two edits can swap photos at the same moment)
-  if (old?.image && old.image !== item.image && !(await MenuItem.exists({ image: old.image }))) {
+  // Delete the old photo only when it was actually replaced/removed and no dish still uses it
+  if (req.body.image !== undefined && old.image && old.image !== req.body.image && !(await MenuItem.exists({ image: old.image }))) {
     await deleteCloudinaryImage(old.image);
   }
 
+  const item = await MenuItem.findById(old._id);
   sendResponse(res, 200, item, "Menu item updated");
 });
 

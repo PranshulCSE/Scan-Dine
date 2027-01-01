@@ -57,5 +57,19 @@ export const deleteCategory = asyncHandler(async (req, res) => {
   const category = await Category.findByIdAndDelete(req.params.id);
   if (!category) throw new ApiError(404, "Category not found");
 
+  // A dish may have been assigned to this category right as it was deleted: restore it
+  const newlyAdded = await MenuItem.countDocuments({ category: req.params.id });
+  if (newlyAdded > 0) {
+    try {
+      await Category.create(category.toObject());
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+    }
+    throw new ApiError(
+      400,
+      `This category has ${newlyAdded} item(s). Move or delete them first, or hide the category instead.`
+    );
+  }
+
   sendResponse(res, 200, null, "Category deleted");
 });

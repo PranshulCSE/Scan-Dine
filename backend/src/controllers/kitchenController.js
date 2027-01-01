@@ -48,10 +48,18 @@ export const getOrders = asyncHandler(async (req, res) => {
   // History (served / cancelled): NEWEST first, otherwise the 200 oldest orders ever would show.
   // If ANY requested status is history, show newest first (mixing live and history used to return the oldest)
   const isHistory = statuses.some((status) => ["served", "cancelled"].includes(status));
-  const orders = await Order.find({ status: { $in: statuses } })
-    .sort({ createdAt: isHistory ? -1 : 1 })
-    .limit(200)
-    .lean();
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 200);
+  const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+  const filter = { status: { $in: statuses } };
+
+  const [orders, total] = await Promise.all([
+    Order.find(filter)
+      .sort({ createdAt: isHistory ? -1 : 1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .lean(),
+    Order.countDocuments(filter),
+  ]);
 
   // Add the table number to each order (one query for all tables)
   const tables = await Table.find({ _id: { $in: orders.map((order) => order.table) } })
@@ -60,7 +68,12 @@ export const getOrders = asyncHandler(async (req, res) => {
   const tableNumberById = new Map(tables.map((table) => [String(table._id), table.tableNumber]));
 
   const data = orders.map((order) => kitchenOrderView(order, tableNumberById.get(String(order.table)) ?? null));
-  sendResponse(res, 200, data);
+  sendResponse(res, 200, data, "Success", {
+    page,
+    limit,
+    total,
+    totalPages: Math.ceil(total / limit),
+  });
 });
 
 // PATCH /api/admin/orders/:id/status
@@ -106,6 +119,16 @@ export const updateOrderStatus = asyncHandler(async (req, res) => {
   );
   if (!updated) {
     throw new ApiError(409, "This order was just updated by someone else. Please refresh.");
+  }
+
+  // Re-check right after cancelling: if the table was paid or closed between the billVersion
+  // bump and the order update, undo the cancel so the paid bill and order list stay consistent.
+  if (newStatus === "cancelled") {
+    const stillOpen = await Session.exists({ _id: updated.session, status: { $in: ["active", "bill_requested"] } });
+    if (!stillOpen) {
+      await Order.updateOne({ _id: updated._id, status: "cancelled" }, { status: order.status });
+      throw new ApiError(409, "This table has already paid or been closed, so its orders can no longer be cancelled.");
+    }
   }
 
   const table = await Table.findById(updated.table).select("tableNumber");

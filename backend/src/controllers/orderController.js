@@ -37,19 +37,17 @@ export const placeOrder = asyncHandler(async (req, res) => {
     if (!clientRequestId) return null;
     const existing = await Order.findOne({ session: session._id, clientRequestId });
     if (!existing) return null;
-    const isLinked = await Session.exists({ _id: session._id, orders: existing._id });
-    return isLinked ? existing : null;
+    // Linked AND still open in one query (so we never report "placed" for an order being rolled back)
+    const activeLink = await Session.exists({ _id: session._id, status: "active", orders: existing._id });
+    if (activeLink) return existing;
+    const linked = await Session.exists({ _id: session._id, orders: existing._id });
+    if (linked) throw new ApiError(409, "The bill has been requested. Please check My Table.");
+    return null;
   };
 
   // 1. Double-tap protection: if this exact request was already processed, return that order
   const alreadyPlaced = await findPlacedOrder();
-  if (alreadyPlaced) {
-    // The first copy may still be rolled back if the bill was requested meanwhile. So we say "placed"
-    // only while the table is open; otherwise the guest is asked to check My Table.
-    const stillOpen = await Session.exists({ _id: session._id, status: "active" });
-    if (!stillOpen) throw new ApiError(409, "The bill has been requested. Please check My Table.");
-    return sendResponse(res, 200, orderView(alreadyPlaced), "Order already placed");
-  }
+  if (alreadyPlaced) return sendResponse(res, 200, orderView(alreadyPlaced), "Order already placed");
 
   // 2. Orders are allowed only while the session is "active"
   if (session.status !== "active") {
