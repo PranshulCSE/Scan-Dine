@@ -44,7 +44,7 @@ export const createAdminUser = asyncHandler(async (req, res) => {
 
 // PATCH /api/admin/users/:id   Body: any of { name, role, isActive, password }
 export const updateAdminUser = asyncHandler(async (req, res) => {
-  const admin = await Admin.findById(req.params.id);
+  const admin = await Admin.findById(req.params.id).select("+passwordHash");
   if (!admin) throw new ApiError(404, "Account not found");
 
   const { name, role, isActive, password } = req.body;
@@ -57,7 +57,12 @@ export const updateAdminUser = asyncHandler(async (req, res) => {
     await assertAnotherOwnerRemains(admin._id);
   }
 
-  const before = { role: admin.role, isActive: admin.isActive };
+  const before = {
+    role: admin.role,
+    isActive: admin.isActive,
+    passwordHash: admin.passwordHash,
+    passwordChangedAt: admin.passwordChangedAt,
+  };
 
   if (name !== undefined) admin.name = name;
   if (role !== undefined) admin.role = role;
@@ -66,7 +71,7 @@ export const updateAdminUser = asyncHandler(async (req, res) => {
   await admin.save();
 
   // Checked again AFTER saving: two owners may have disabled/demoted each other at the same moment.
-  // If no active owner is left, undo this change.
+  // If no active owner is left, undo role, active flag, and password change together.
   const wasActiveOwner = before.role === "owner" && before.isActive;
   const isActiveOwnerNow = admin.role === "owner" && admin.isActive;
   if (wasActiveOwner && !isActiveOwnerNow) {
@@ -74,13 +79,15 @@ export const updateAdminUser = asyncHandler(async (req, res) => {
     if (owners === 0) {
       admin.role = before.role;
       admin.isActive = before.isActive;
+      admin.passwordHash = before.passwordHash;
+      admin.passwordChangedAt = before.passwordChangedAt;
       await admin.save();
       throw new ApiError(400, "There must always be at least one active owner.");
     }
   }
 
-  // Close the live dashboard connections of this account
-  if (isActive === false) await disconnectAdmin(admin._id);
+  // Close the live dashboard connections of this account (also on role change so permissions refresh)
+  if (isActive === false || (role !== undefined && role !== before.role)) await disconnectAdmin(admin._id);
   else if (password !== undefined) await disconnectAdmin(admin._id, { onlyTokensBefore: Date.now() });
 
   sendResponse(res, 200, view(admin), "Account updated");

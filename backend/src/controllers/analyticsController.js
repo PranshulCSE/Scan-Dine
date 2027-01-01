@@ -20,7 +20,7 @@ const sum = (list, pick) => round2(list.reduce((total, item) => total + pick(ite
 // All bills paid inside the date range
 const getPaidSessions = (range) =>
   Session.find({ status: "paid", paidAt: { $gte: range.start, $lte: range.end } })
-    .select("billSnapshot paymentMode paidAt couponCode")
+    .select("billSnapshot paymentMode paidAt couponCode orders")
     .lean();
 
 // GET /api/admin/analytics/summary?from=2026-12-01&to=2026-12-22   (default: today)
@@ -29,11 +29,14 @@ export const getSummary = asyncHandler(async (req, res) => {
 
   const sessions = await getPaidSessions(range);
   const sessionIds = sessions.map((session) => session._id);
+  const orderIds = sessions.flatMap((session) => session.orders || []);
 
-  // The orders of those bills (cancelled orders are not sales)
-  const orders = await Order.find({ session: { $in: sessionIds }, status: { $ne: "cancelled" } })
-    .select("createdAt items")
-    .lean();
+  // The orders of those bills (using session.orders, same source as billing and bill PDFs)
+  const orders = orderIds.length
+    ? await Order.find({ _id: { $in: orderIds }, status: { $ne: "cancelled" } })
+        .select("createdAt items")
+        .lean()
+    : [];
 
   // How counter payments were taken (cash / upi / card)
   const counterPayments = await Payment.find({
@@ -54,7 +57,11 @@ export const getSummary = asyncHandler(async (req, res) => {
     .select("unpaidAmount")
     .lean();
 
-  const openTables = await Session.countDocuments({ paymentStatus: "unpaid", status: { $in: ["active", "bill_requested"] } });
+  const openTables = await Session.countDocuments({
+    paymentStatus: "unpaid",
+    status: { $in: ["active", "bill_requested"] },
+    $or: [{ "customers.0": { $exists: true } }, { createdAt: { $gte: new Date(Date.now() - 60 * 1000) } }],
+  });
 
   // ----- Totals -----
   const revenue = sum(sessions, (s) => s.billSnapshot.total);
@@ -124,10 +131,13 @@ export const getTopItems = asyncHandler(async (req, res) => {
   const sortBy = req.query.sortBy === "revenue" ? "revenue" : "qty";
 
   const sessions = await getPaidSessions(range);
-  const orders = await Order.find({ session: { $in: sessions.map((s) => s._id) }, status: { $ne: "cancelled" } })
-    .select("items createdAt")
-    .sort({ createdAt: -1 }) // newest first: the name and veg label come from the latest order
-    .lean();
+  const orderIds = sessions.flatMap((session) => session.orders || []);
+  const orders = orderIds.length
+    ? await Order.find({ _id: { $in: orderIds }, status: { $ne: "cancelled" } })
+        .select("items createdAt")
+        .sort({ createdAt: -1 }) // newest first: the name and veg label come from the latest order
+        .lean()
+    : [];
 
   // Add up every dish across all orders
   const dishes = new Map();

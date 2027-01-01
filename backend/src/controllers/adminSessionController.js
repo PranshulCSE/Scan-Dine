@@ -35,25 +35,39 @@ export const getSessions = asyncHandler(async (req, res) => {
     throw new ApiError(400, `Unknown status filter. Use one of: ${Object.keys(FILTERS).join(", ")}`);
   }
   const key = req.query.status || "unpaid";
+  // Exclude abandoned empty sessions (crash leftovers with nobody joined for > 60s)
+  const filter =
+    key === "unpaid"
+      ? {
+          ...FILTERS.unpaid,
+          $or: [{ "customers.0": { $exists: true } }, { createdAt: { $gte: new Date(Date.now() - 60 * 1000) } }],
+        }
+      : { ...FILTERS[key] };
 
   // Unpaid: oldest first (they wait the longest). Others: newest first.
   // ?limit= (default 100, max 200) and ?page= (starts at 1) for long lists like paid / walkout
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 200);
   const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
 
-  const sessions = await Session.find({ ...FILTERS[key] })
-    .sort(key === "unpaid" ? { billRequestedAt: 1, createdAt: 1 } : { updatedAt: -1 })
-    .skip((page - 1) * limit)
-    .limit(limit)
-    .lean();
+  const [sessions, total] = await Promise.all([
+    Session.find(filter)
+      .sort(key === "unpaid" ? { billRequestedAt: 1, createdAt: 1 } : { updatedAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .lean(),
+    Session.countDocuments(filter),
+  ]);
 
-  const sessionIds = sessions.map((session) => session._id);
+  // Use session.orders everywhere (same source as billing and bill PDFs)
+  const allOrderIds = sessions.flatMap((session) => session.orders || []);
 
   // Running total and order count of every session (cancelled orders excluded), in ONE query
-  const totals = await Order.aggregate([
-    { $match: { session: { $in: sessionIds }, status: { $ne: "cancelled" } } },
-    { $group: { _id: "$session", subtotal: { $sum: "$orderTotal" }, orderCount: { $sum: 1 } } },
-  ]);
+  const totals = allOrderIds.length
+    ? await Order.aggregate([
+        { $match: { _id: { $in: allOrderIds }, status: { $ne: "cancelled" } } },
+        { $group: { _id: "$session", subtotal: { $sum: "$orderTotal" }, orderCount: { $sum: 1 } } },
+      ])
+    : [];
   const totalsById = new Map(totals.map((row) => [String(row._id), row]));
 
   const tables = await Table.find({ _id: { $in: sessions.map((session) => session.table) } })
@@ -93,7 +107,12 @@ export const getSessions = asyncHandler(async (req, res) => {
     };
   });
 
-  sendResponse(res, 200, data);
+  sendResponse(res, 200, data, "Success", {
+    page,
+    limit,
+    total,
+    totalPages: Math.ceil(total / limit),
+  });
 });
 
 // GET /api/admin/sessions/:id
@@ -104,7 +123,7 @@ export const getSessionDetail = asyncHandler(async (req, res) => {
 
   const [table, orders, payments] = await Promise.all([
     Table.findById(session.table).select("tableNumber"),
-    Order.find({ session: session._id }).sort({ createdAt: 1 }).lean(),
+    Order.find({ _id: { $in: session.orders || [] } }).sort({ createdAt: 1 }).lean(),
     Payment.find({ session: session._id }).select("-razorpaySignature").sort({ createdAt: 1 }).lean(),
   ]);
 

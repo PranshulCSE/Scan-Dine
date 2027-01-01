@@ -106,10 +106,11 @@ export const applyCoupon = asyncHandler(async (req, res) => {
   if (subtotal <= 0) throw new ApiError(400, "Place an order first, then apply your coupon.");
 
   const coupon = await findUsableCoupon(req.body.code, subtotal, req.customer.phone);
-  await saveCoupon(session, coupon, req.customer.phone);
+  // Same coupon already applied by this guest: avoid unnecessary billVersion bump / socket events
+  const sameCoupon = session.couponCode === coupon.code && session.couponPhone === req.customer.phone;
+  const fresh = sameCoupon ? session : await saveCoupon(session, coupon, req.customer.phone);
+  if (!fresh) throw new ApiError(409, "Your table changed just now. Please refresh and try again.");
 
-  // Fresh preview (for a frozen bill this returns the saved amounts)
-  const fresh = await Session.findById(session._id);
   const { bill } = fresh.status === "active" ? await buildBill(fresh) : { bill: fresh.billSnapshot };
 
   // Use the code that was really saved on the session
@@ -124,9 +125,10 @@ export const removeCoupon = asyncHandler(async (req, res) => {
     throw new ApiError(409, "The coupon cannot be changed now.");
   }
 
-  await saveCoupon(session, null, null);
+  // No coupon applied: avoid unnecessary billVersion bump / socket events
+  const fresh = session.couponCode ? await saveCoupon(session, null, null) : session;
+  if (!fresh) throw new ApiError(409, "Your table changed just now. Please refresh and try again.");
 
-  const fresh = await Session.findById(session._id);
   const { bill } = fresh.status === "active" ? await buildBill(fresh) : { bill: fresh.billSnapshot };
 
   sendResponse(res, 200, { couponCode: null, bill }, "Coupon removed");
