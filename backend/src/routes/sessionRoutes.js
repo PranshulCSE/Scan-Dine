@@ -34,9 +34,10 @@ const startLimiter = rateLimit({
 router.post("/start", startLimiter, validate(startSessionSchema), startSession);
 
 // Bill routes: limited per table session too (a stuck or spamming phone cannot hammer the server)
+const sessionReadLimiter = perTableLimiter({ max: 120, message: "Too many requests. Please wait a moment." });
 const billLimiter = perTableLimiter({ max: 60, message: "Too many bill requests. Please wait a few minutes." });
 const couponLimiter = perTableLimiter({ max: 30, message: "Too many coupon attempts. Please wait a few minutes." });
-router.get("/me", protectCustomer, getMySession);
+router.get("/me", protectCustomer, sessionReadLimiter, getMySession);
 
 // Bill
 router.get("/me/bill", protectCustomer, billLimiter, getBill);

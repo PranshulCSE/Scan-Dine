@@ -101,10 +101,11 @@ export const downloadAllQrPdf = asyncHandler(async (req, res) => {
     // Placed under the restaurant name (it may wrap to two lines), never on top of it
     doc.text(`Table ${table.tableNumber}`, margin, Math.max(150, doc.y + 12), { width: contentWidth, align: "center" });
 
-    doc.image(qrImages[index], (pageWidth - qrSize) / 2, 260, { width: qrSize });
+    const qrY = Math.max(260, doc.y + 20);
+    doc.image(qrImages[index], (pageWidth - qrSize) / 2, qrY, { width: qrSize });
 
     doc.font("Helvetica").fontSize(18).fillColor("#111111");
-    doc.text("Scan to view the menu and order", margin, 590, { width: contentWidth, align: "center" });
+    doc.text("Scan to view the menu and order", margin, Math.min(720, qrY + qrSize + 30), { width: contentWidth, align: "center" });
 
     doc.fontSize(10).fillColor("#888888");
     doc.text("Powered by ScanDine", margin, 760, { width: contentWidth, align: "center" });

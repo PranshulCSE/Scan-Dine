@@ -17,15 +17,8 @@ const expirySchema = z
 
     const isPlainDate = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 
-    // ISO datetimes ("2027-02-31T00:00:00Z") are checked on their calendar part too
-    if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value) && !isRealDay(value.slice(0, 10))) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "This date does not exist in the calendar" });
-      return z.NEVER;
-    }
-
-    // "2027-02-31" does not exist. JavaScript would quietly turn it into 3 March, so we check
-    // that the day is a real calendar day.
-    if (isPlainDate && !isRealDay(value)) {
+    // Any date starting with YYYY-MM-DD (plain, "T" ISO, or space-separated) is checked on its calendar part
+    if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value) && !isRealDay(value.slice(0, 10))) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "This date does not exist in the calendar" });
       return z.NEVER;
     }
