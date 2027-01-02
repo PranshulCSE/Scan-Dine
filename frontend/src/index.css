@@ -1,0 +1,31 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Colour tokens (HSL numbers). Change --primary to re-theme the whole app. */
+@layer base {
+  :root {
+    --background: 30 33% 98%;
+    --foreground: 20 14% 10%;
+    --card: 0 0% 100%;
+    --card-foreground: 20 14% 10%;
+    --primary: 21 90% 48%; /* ScanDine orange */
+    --primary-foreground: 0 0% 100%;
+    --secondary: 30 30% 94%;
+    --secondary-foreground: 20 14% 15%;
+    --muted: 30 20% 94%;
+    --muted-foreground: 20 8% 42%;
+    --accent: 30 40% 93%;
+    --accent-foreground: 20 14% 15%;
+    --destructive: 0 72% 50%;
+    --destructive-foreground: 0 0% 100%;
+    --success: 142 64% 32%;
+    --border: 30 15% 88%;
+    --input: 30 15% 88%;
+    --ring: 21 90% 48%;
+    --radius: 0.75rem;
+  }
+
+  * { @apply border-border; }
+  body { @apply bg-background text-foreground font-sans antialiased; }
+}
